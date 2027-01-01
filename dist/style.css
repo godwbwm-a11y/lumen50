@@ -114,3 +114,6 @@ h1{font-size:17px}
 #torch:disabled{opacity:.42}
 #start{bottom:10%}
 #trouble p{margin-bottom:8px}
+
+#resolution{position:absolute;pointer-events:none;left:12px;bottom:12px;font:600 12px/1.5 Arial,sans-serif;letter-spacing:.025em;color:#fff;background:#1010109c;border-radius:5px;padding:3px 9px;font-variant-numeric:tabular-nums}
+#shutter:disabled{opacity:.5}

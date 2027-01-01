@@ -9,7 +9,7 @@ const stocks=[
 ];
 let track,stream,source,worker,installEvent,notice,stroke,paused=false,waiting=false,job=0;
 let mode='standby',film=0,timer=0,ev=0,focus={x:.48,y:.31},strokes=[],tool='point',saved=false,dirty=false;
-let planar=true,aiMode='lite',liteField,fullField,fullTask,field=null,fullBusy=false;
+let planar=true,aiMode='full',liteField,fullField,fullTask,field=null,fullBusy=false;
 let fullTimer=0,fullID=0,showMap=false;
 const opticPrefs={p:{film:3,grain:14,power:75},s:{film:0,grain:35,power:70}};
 function lensUI(){
@@ -76,7 +76,7 @@ function requestFull(initial){
  const key=++fullID;fullBusy=true;
  worker?.terminate();worker=null;job++;field=null;
  show('busy',false);$('shutter').disabled=true;$('message').textContent='';updateDepthUI();
- toast('정밀 모델 준비 중 · 중단하려면 분석 중을 누르세요',90000);
+ toast('정밀 AI 준비 중 · 최초 약 40MB',90000);
  const fallback=()=>{
   if(key!==fullID)return;
   clearAI(true);aiMode='lite';applyAI(false);
@@ -91,21 +91,21 @@ function requestFull(initial){
   fullTask.onmessage=({data})=>{
    if(data.id!==key||key!==fullID)return;
    if(data.stage){toast('AI가 사진 속 거리를 분석하고 있어요',90000);return}
-   if(data.error)return fallback();
+   if(data.error){console.warn('Depth inference failed',data.reason);return fallback()}
    try{fullField=normalizeDepth(data)}catch{return fallback()}
    field=fullField;clearTimeout(fullTimer);fullBusy=false;show('toast',false);
    updateDepthUI();render(initial)
   };
   fullTimer=setTimeout(fallback,90000);
   const scale=518/Math.max(source.width,source.height),w=Math.max(1,Math.round(source.width*scale)),h=Math.max(1,Math.round(source.height*scale)),rgba=downsample(w,h);
-  fullTask.postMessage({id:key,rgba,w,h},[rgba.buffer])
+  fullTask.postMessage({id:key,rgba,w,h,mirror:window.location?.protocol==='https:'?new URL('./models/depth-v2-q8.onnx',window.location.href).href:null},[rgba.buffer])
  }catch{fallback()}
 }
 for(const option of ['lite','full','off'])$('ai_'+option).onclick=()=>{
  aiMode=option;sheet.close();show('toast',false);applyAI()
 };
 function resetProfile(){
- clearAI(true);aiMode='lite';planar=true;
+ clearAI(true);aiMode='full';planar=true;
  Object.assign(opticPrefs.p,{film:3,grain:14,power:75});
  Object.assign(opticPrefs.s,{film:0,grain:35,power:70});
  $('size').value=3;$('power').value=75;$('grain').value=14;$('light').value=0;
@@ -177,7 +177,7 @@ function setFocus(p,animate=false){
 function layout(){
  const edit=mode==='edit',standby=mode==='standby';
  for(const id of ['start','standby','poster'])show(id,standby);
- show('video',mode==='live');show('result',edit);show('paint',edit);
+ show('resolution',edit);show('video',mode==='live');show('result',edit);show('paint',edit);
  for(const id of ['liveTools','torch','marks'])show(id,!edit);show('focus',mode==='live');
  for(const id of ['editTools','back','saveIcon'])show(id,edit);
  show('thirds',!edit&&$('gridBtn').getAttribute('aria-pressed')==='true');
@@ -291,14 +291,49 @@ async function start(){
 }
 $('start').onclick=$('retry').onclick=start;
 
-function crop(image,width,height,zoom,ratio){
- let sw=Math.min(width,height*ratio)/zoom,sh=sw/ratio;
- const c=document.createElement('canvas'),scale=Math.min(1,2560/Math.max(sw,sh));
- c.width=Math.max(1,Math.round(sw*scale));c.height=Math.max(1,Math.round(sh*scale));
+// Match the preview without interpolating pixels into a larger image.
+// Keep a bounded memory footprint on mobile for sensors above 16 MP.
+function photoGeometry(width,height,zoom,ratio,rotate=false){
+ const w=rotate?height:width,h=rotate?width:height;
+ const sw=Math.min(w,h*ratio)/zoom,sh=sw/ratio;
+ const scale=Math.min(1,Math.sqrt(16000000/(sw*sh)));
+ return {sw,sh,W:Math.max(1,Math.round(sw*scale)),H:Math.max(1,Math.round(sh*scale))}
+}
+function crop(image,width,height,zoom,ratio,rotate=false){
+ const {sw,sh,W,H}=photoGeometry(width,height,zoom,ratio,rotate);
+ const c=document.createElement('canvas');c.width=W;c.height=H;
  const g=c.getContext('2d',{willReadFrequently:true});
- g.imageSmoothingQuality='high';g.drawImage(image,(width-sw)/2,(height-sh)/2,sw,sh,0,0,c.width,c.height);
+ g.imageSmoothingQuality='high';
+ if(rotate){
+  const ccw=globalThis.screen?.orientation?.angle===180||height>width;
+  g.translate(W/2,H/2);g.rotate(ccw?-Math.PI/2:Math.PI/2);
+  g.drawImage(image,(width-sh)/2,(height-sw)/2,sh,sw,-H/2,-W/2,H,W)
+ }else g.drawImage(image,(width-sw)/2,(height-sh)/2,sw,sh,0,0,W,H);
  return c
 }
+async function deadline(p,ms){
+ let handle;
+ try{return await Promise.race([p,new Promise((_,reject)=>{handle=setTimeout(()=>reject(Error('timeout')),ms)})])}
+ finally{clearTimeout(handle)}
+}
+async function stillBitmap(t){
+ const camera=new ImageCapture(t);
+ let options;
+ try{
+  const caps=await deadline(camera.getPhotoCapabilities(),1500);
+  if(caps.imageWidth?.max>0&&caps.imageHeight?.max>0)
+   options={imageWidth:caps.imageWidth.max,imageHeight:caps.imageHeight.max}
+ }catch{}
+ if(t!==track)throw Error('inactive');
+ let blob;
+ try{blob=await deadline(options?camera.takePhoto(options):camera.takePhoto(),9000)}
+ catch(err){
+  if(!options||t!==track||err.message==='timeout')throw err;
+  blob=await deadline(camera.takePhoto(),6000)
+ }
+ return createImageBitmap(blob,{imageOrientation:'from-image'})
+}
+let captureType='사진';
 async function capture(){
  if(waiting||mode!=='live'||!track)return;
  waiting=true;const t=track;
@@ -308,31 +343,38 @@ async function capture(){
    if(track!==t||mode!=='live')return
   }
   show('count',false);
-  await pending; if(track!==t)return;
+  await pending;
+  if(track!==t)return;
   const vw=video.videoWidth,vh=video.videoHeight;
   if(!vw||!vh)throw Error('empty');
-  const ratio=frame.clientWidth/frame.clientHeight;
-  const still=crop(video,vw,vh,digitalZoom,ratio);
+  const ratio=frame.clientWidth>frame.clientHeight?4/3:3/4;
+  const zoom=digitalZoom;
+  let backup=crop(video,vw,vh,zoom,ratio);
   frame.animate([{opacity:.2},{opacity:1}],{duration:230});
-  $('message').textContent='촬영 중';
-  let shot=still;
+  $('message').textContent='촬영 중';$('shutter').disabled=true;
+  captureType='미리보기 대체';
+  let bmp;
   if(window.ImageCapture){
    try{
-    const camera=new ImageCapture(t);
-    const blob=await Promise.race([camera.takePhoto(),new Promise((_,reject)=>setTimeout(reject,4000))]);
-    const bmp=await createImageBitmap(blob);
-    if((bmp.width>bmp.height)===(vw>vh)&&bmp.width>=vw&&bmp.height>=vh)
-     shot=crop(bmp,bmp.width,bmp.height,digitalZoom,ratio);
-    bmp.close()
-   }catch{}
+    bmp=await stillBitmap(t);
+    const rotate=(bmp.width>bmp.height)!==(vw>vh)&&bmp.width!==bmp.height;
+    const {W,H}=photoGeometry(bmp.width,bmp.height,zoom,ratio,rotate);
+    if(W*H>=backup.width*backup.height*.985){
+     const high=crop(bmp,bmp.width,bmp.height,zoom,ratio,rotate);
+     backup.width=1;backup=high;captureType='사진'
+    }
+   }catch{}finally{bmp?.close?.()}
   }
-  if(mode==='live'&&t===track)edit(shot,focus)
+  if(mode==='live'&&t===track)edit(backup,focus)
  }catch{toast('촬영에 실패했어요. 다시 시도해 주세요.')}
- finally{show('count',false);waiting=false;if(mode!=='edit')$('message').textContent=''}
+ finally{show('count',false);waiting=false;if(mode!=='edit'){$('message').textContent='';$('shutter').disabled=false}}
 }
 function edit(c,p){
  stop();source=c;mode='edit';strokes=[];saved=false;clearTimeout(notice);show('toast',false);
- paint.width=result.width=c.width;paint.height=result.height=c.height;
+ result.width=c.width;result.height=c.height;
+ const previewScale=Math.min(1,1280/Math.max(c.width,c.height));
+ paint.width=Math.round(c.width*previewScale);paint.height=Math.round(c.height*previewScale);
+ $('resolution').textContent=captureType+' · '+c.width+' × '+c.height;
  result.getContext('2d').drawImage(c,0,0);layout();setFocus(p);fullField=liteField=field=null;applyAI(true)
 }
 function render(initial=false){
@@ -348,7 +390,7 @@ function render(initial=false){
   if(!data){toast('현상에 실패해 원본을 표시합니다');result.getContext('2d').drawImage(source,0,0);$('message').textContent='원본 저장';return}
   result.getContext('2d').putImageData(new ImageData(data,W,H),0,0);
   $('message').textContent='JPEG 저장';
-  if(initial)toast('사진을 눌러 초점을 바꿔 보세요',2300)
+  if(initial)toast(captureType==='미리보기 대체'?'고해상도 사진을 받지 못해 미리보기를 사용했어요':'사진을 누르면 그 거리에 초점을 맞춥니다',2600)
  }
  function local(){
   if(job!==id)return;
@@ -393,11 +435,11 @@ frame.onpointerdown=e=>{
 frame.onpointermove=e=>{if(stroke&&e.isPrimary)mark(position(e))};
 frame.onpointerup=frame.onpointercancel=()=>{if(stroke){strokes.push(stroke);stroke=null;paint.width=paint.width;render()}};
 $('compareBtn').onpointerdown=e=>{
- e.currentTarget.setPointerCapture(e.pointerId);paint.getContext('2d').drawImage(source,0,0);show('toast',false)
+ e.currentTarget.setPointerCapture(e.pointerId);paint.getContext('2d').drawImage(source,0,0,paint.width,paint.height);show('toast',false)
 };
 $('compareBtn').onlostpointercapture=()=>{paint.width=paint.width};
 function exitEdit(){
- clearAI();fullField=liteField=field=null;job++;worker?.terminate();worker=null;source=null;mode='standby';show('busy',false);show('toast',false);$('shutter').disabled=false;
+ clearAI();fullField=liteField=field=null;job++;worker?.terminate();worker=null;if(source)source.width=1;source=null;mode='standby';show('busy',false);show('toast',false);$('shutter').disabled=false;
  result.width=paint.width=1;
  layout();setFocus({x:.5,y:.5});start()
 }
@@ -411,7 +453,7 @@ function save(){
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=(planar?'LUMEN50_P14_':'LUMEN50_S12_')+Date.now()+'.jpg';
   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
   saved=true;toast('JPEG 다운로드 요청 · '+result.width+' × '+result.height,2600)
- },'image/jpeg',.96)
+ },'image/jpeg',.985)
 }
 $('shutter').onclick=()=>mode==='edit'?save():mode==='standby'?start():capture();
 document.addEventListener('visibilitychange',()=>{
@@ -427,4 +469,11 @@ $('install').onclick=async()=>{
 };
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
 layout();
-if(window.isSecureContext && navigator.mediaDevices?.getUserMedia && !document.hidden)start();
+// Reproducible optics check uses only the built-in poster; never requests a camera.
+if(window.location?.hash==='#depth-check'){
+ const poster=$('poster');
+ poster.decode().then(()=>{
+  captureType='심도 테스트';
+  edit(crop(poster,poster.naturalWidth,poster.naturalHeight,1,.75),{x:.50,y:.32})
+ }).catch(()=>toast('테스트를 열지 못했습니다'))
+}else if(window.isSecureContext && navigator.mediaDevices?.getUserMedia && !document.hidden)start();

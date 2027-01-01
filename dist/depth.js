@@ -62,9 +62,15 @@ function fullWorker(){
  let loaded;
  const root='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
  const url='https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx';
- async function model(){
+ async function model(mirror){
   let cache,resp;
   try{cache=await caches.open('lumen-depth-anything-v2-q8');resp=await cache.match(url)}catch{}
+  if(!resp&&mirror){
+   try{
+    const response=await fetch(mirror,{signal:AbortSignal.timeout(25000)});
+    if(response.ok&&Number(response.headers.get('Content-Length')||27000000)>25000000)resp=response
+   }catch{}
+  }
   const bytes=await (resp||await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer'})).arrayBuffer();
   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
   if(hash!=='fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d'){
@@ -73,15 +79,15 @@ function fullWorker(){
   if(cache&&!resp)try{await cache.put(url,new Response(bytes))}catch{}
   return bytes
  }
- async function load(){
-  const [ort,buffer]=await Promise.all([import(root+'ort.wasm.min.mjs'),model()]);
+ async function load(mirror){
+  const [ort,buffer]=await Promise.all([import(root+'ort.wasm.min.mjs'),model(mirror)]);
   ort.env.wasm.wasmPaths=root;ort.env.wasm.numThreads=1;ort.env.wasm.proxy=false;
   const session=await ort.InferenceSession.create(new Uint8Array(buffer),{executionProviders:['wasm'],graphOptimizationLevel:'all'});
   return {session,ort}
  }
- self.onmessage=async({data:{rgba,w,h,id}})=>{
+ self.onmessage=async({data:{rgba,w,h,id,mirror}})=>{
   try{
-   loaded??=load();
+   loaded??=load(mirror);
    const {session,ort}=await loaded;
    self.postMessage({stage:'run',id});
    const n=518,N=n*n,arr=new Float32Array(N*3),mx=[.485,.456,.406],std=[.229,.224,.225];
@@ -100,7 +106,7 @@ function fullWorker(){
    for(let y=0;y<h;y++)for(let x=0;x<w;x++)data[y*w+x]=values[Math.floor((y+dy)*H/n)*W+Math.floor((x+dx)*W/n)];
    input.dispose?.();t.dispose?.();
    self.postMessage({id,w,h,data,type:'full'},[data.buffer])
-  }catch{loaded=null;self.postMessage({id,error:true})}
+  }catch(e){loaded=null;self.postMessage({id,error:true,reason:String(e.message).slice(0,160)})}
  }
 }
 if(typeof module!=='undefined')module.exports=LiteDepth;
