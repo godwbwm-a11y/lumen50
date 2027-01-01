@@ -13,24 +13,35 @@ function normalizeDepth(field){
 function depthMask(rgb,w,h,focus,size,field,a,side){
  const {w:W,h:H,data:m}=field,small=field.type==='lite';
  const ix=Math.min(W-1,Math.floor(focus.x*W)),iy=Math.min(H-1,Math.floor(focus.y*H));
- const z=[],r=small?1:3;
+ const z=[],r=small||size<=2?1:3;
  for(let y=Math.max(0,iy-r);y<=Math.min(H-1,iy+r);y++)
   for(let x=Math.max(0,ix-r);x<=Math.min(W-1,ix+r);x++)z.push(m[y*W+x]);
  const center=z.sort((u,v)=>u-v)[z.length>>1];
- const tol=[0,.035,.065,.105,.15,.215][size];
+ // Width in normalized inverse depth. Keep the old middle and wide settings.
+ const tol=[0,.012,.029,.105,.15,.215][size];
+ const narrow=size<=2;
+ const ramp=small?.08:[0,.032,.044,.092,.092,.092][size];
  function guide(u,v){return 3*(Math.min(h-1,Math.floor((v+.5)*h/H))*w+Math.min(w-1,Math.floor((u+.5)*w/W)))}
  const map=new Float32Array(w*h);
  for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++){
   let xx=(x+.5)*W/w-.5,yy=(y+.5)*H/h-.5,dx=Math.floor(xx),dy=Math.floor(yy);
-  let sum=0,d=0;
+  let sum=0,d=0,front=-1,back=2;
   for(let v=Math.max(0,dy-1);v<=Math.min(H-1,dy+2);v++)for(let u=Math.max(0,dx-1);u<=Math.min(W-1,dx+2);u++){
    let j=guide(u,v),k=i*3;
    let diff=(rgb[k]-rgb[j])**2+(rgb[k+1]-rgb[j+1])**2+(rgb[k+2]-rgb[j+2])**2;
    let dist=(u-xx)**2+(v-yy)**2;
-   const weight=1/((.35+dist)**2*(1+diff/(small?1250:850)));
-   sum+=weight;d+=m[v*W+u]*weight
+   const weight=1/((.35+dist)**2*(1+diff/(small?1250:620)));
+   const sample=m[v*W+u];
+   sum+=weight;d+=sample*weight;
+   if(dist<1.6){front=Math.max(front,sample);back=Math.min(back,sample)}
   }
-  map[i]=d/sum
+  // At occlusion edges avoid inventing a third, mid-distance surface.
+  let depth=d/sum;
+  if(!small&&front-back>.075){
+   const t=(depth-back)/(front-back);
+   depth+=(back+(front-back)*smooth((t-.22)/.56)-depth)*.82*smooth((front-back-.075)/.12)
+  }
+  map[i]=depth
  }
  // Flood through coherent surfaces. Each path pays for its strongest boundary,
  // not the number of pixels from the focus point. Keep separate near/far signs.
@@ -48,7 +59,7 @@ function depthMask(rgb,w,h,focus,size,field,a,side){
  }
  // Anchor on the tapped surface, even when the depth predictor misses a fine detail.
  let seed=fy*w+fx;
- let focal=.7*map[seed]+.3*center;
+ let focal=Math.abs(map[seed]-center)>tol?map[seed]:.82*map[seed]+.18*center;
  if(small){
   // Reject isolated coarse depressions using evidence from the connected
   // material around the tap. Avoid treating a dark eye as distant scenery.
@@ -74,11 +85,16 @@ function depthMask(rgb,w,h,focus,size,field,a,side){
   const delta=map[i]-focal,dist=Math.abs(delta);
   const connected=1-smooth((cost[i]-.18)/.63);
   // Allow natural depth variation across the same face, body or object.
-  const band=tol*(1+connected*(small?1.2:.75));
-  const error=Math.max(0,dist-band);
   const near=delta>0;
+  const band=tol*(1+connected*(small?1.2:narrow?.42:.75))*(near&&narrow?.89:1);
+  const error=Math.max(0,dist-band);
+  // A close foreground transitions faster. Preserve the gradual roll-off
+  // toward infinity so middle and far backgrounds still separate.
   const spread=error/(near?.58:.69);
-  let amount=sat(spread*(1.28-.28*sat(spread)))*smooth(error/.092);
+  const boost=narrow?(size===1?1.68:1.42):1;
+  const t=sat(spread);
+  const s=t*boost/(1+t*(boost-1));
+  let amount=s*(1.28-.28*s)*smooth(error/ramp);
   if(small){
    // The coarse model alone cannot reliably place steep boundaries.
    // Prefer a little less blur to cutting across a continuous surface.
@@ -87,12 +103,12 @@ function depthMask(rgb,w,h,focus,size,field,a,side){
    const affinity=1-smooth((tint-24)/82);
    const support=smooth((cost[i]-.32)/.56);
    const nearSide=smooth((map[i]-focal+.36)/.28);
-   amount*=1-.80*connected;
+   amount*=1-(narrow?.59:.80)*connected;
    amount=Math.max(amount,.44*support*smooth(dist/.24));
-   amount*=1-.94*nearSide*(.7+.3*affinity)*(1-smooth((delta-.29)/.28));
+   amount*=1-(narrow?.78:.94)*nearSide*(.7+.3*affinity)*(1-smooth((delta-.29)/.28));
    if(dist>.18&&delta<0)amount=Math.max(amount,.45*support*smooth((dist-.18)/.3));
    const tapDistance=Math.hypot(i%w-fx,Math.floor(i/w)-fy)/Math.min(w,h);
-   amount*=smooth((tapDistance-.038)/.083);
+   amount*=narrow?smooth((tapDistance-.018)/.052):smooth((tapDistance-.038)/.083);
   }
   a[i]=amount;side[i]=near?1:-1;
  }
@@ -172,8 +188,16 @@ function maskFor(rgb,w,h,focus,size,strokes,field,side=new Int8Array(w*h)){
  }
  for(let pass=0;pass<(field?1:3);pass++){
   const copy=a.slice();
-  for(let i=w+1;i<w*h-w-1;i++)if(i%w&&i%w<w-1)
-   a[i]=(4*copy[i]+copy[i-1]+copy[i+1]+copy[i-w]+copy[i+w])*.125;
+  for(let i=w+1;i<w*h-w-1;i++)if(i%w&&i%w<w-1){
+   let total=4*copy[i],den=4;
+   for(let k=0;k<4;k++){
+    const j=i+(k===0?-1:k===1?1:k===2?-w:w);
+    if(field&&side[i]!==side[j])continue;
+    const weight=field?1/(1+100*(copy[i]-copy[j])**2):1;
+    total+=weight*copy[j];den+=weight
+   }
+   a[i]=total/den
+  }
  }
  return a;
 }
@@ -186,7 +210,7 @@ function disks(rgb,w,h,mask,radius,planar=false,side=null,sign=-1,level=1){
   const k=y*stride+5*x,idx=3*i;
   let hi=Math.max(rgb[idx],rgb[idx+1],rgb[idx+2])/255;
   const belongs=side?(sign>0?side[i]>0:side[i]<=0):true;
-  const alpha=belongs?smooth(mask[i]/.12)*(.14+.86*smooth(1-Math.abs(mask[i]-level)/.39)):0;
+  const alpha=belongs?smooth(mask[i]/.10)*(.015+.985*smooth(1-Math.abs(mask[i]-level)/.33)):0;
   const v=alpha*(1+(planar?2.75:1.65)*Math.pow(hi,10));
   for(let c=0;c<3;c++)p[k+5+c]=p[k+c]+rgb[idx+c]*rgb[idx+c]*v;
   p[k+8]=p[k+3]+v;
@@ -240,12 +264,13 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
      if(same&&m>=lo&&m<=hi){
       const f=smooth((m-lo)/(hi-lo));
       for(let c=0;c<3;c++)layer[k+c]=prev[i*3+c]+(next[i*3+c]-prev[i*3+c])*f;
-      layer[k+3]=smooth(m/.19)*Math.min(1,power/20)
+      layer[k+3]=smooth(m/(field&&size<=2?.135:.19))*Math.min(1,power/20)
      }
      if(spill&&next.cover[i]>.003&&(!same||m<hi)){
       // Spread defocused foreground across both sides of an occluding edge.
       // The sign at a single pixel is unreliable on whiskers and thin objects.
-      const opacity=next.cover[i]*(same?smooth((hi-m)/.20):1)*Math.min(1,rad/5);
+      const guard=field&&size<=2?.53+.47*smooth(m/.13):1;
+      const opacity=next.cover[i]*(same?smooth((hi-m)/.20):1)*Math.min(1,rad/5)*guard;
       if(opacity>spill[k+3]){
        for(let c=0;c<3;c++)spill[k+c]=next[i*3+c];
        spill[k+3]=opacity

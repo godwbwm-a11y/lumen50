@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#121314">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>LUMEN 50 · Planar 2</title>
+<title>LUMEN 50 · Planar 2.1</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" href="./icon-192.png">
 <link rel="apple-touch-icon" href="./icon-192.png">
@@ -72,11 +72,11 @@
 <div id="editModes" hidden><label>초점 보정<button id="brush" class="pill">브러시 열기</button></label></div>
 <label>보케 강도<output id="powerValue">75%</output></label>
 <input type="range" id="power" min="0" max="100" value="75" aria-label="보케 강도">
-<label>초점 깊이<output id="sizeValue">중간</output></label>
-<input id="size" type="range" min="1" max="5" value="3" aria-label="초점 깊이">
+<label for="size">초점 깊이<output id="sizeValue">좁게</output></label>
+<input id="size" type="range" min="1" max="5" value="2" aria-label="초점 깊이">
 <label>필름 입자<output id="grainValue">14%</output></label>
 <input type="range" id="grain" min="0" max="100" value="14" aria-label="필름 입자">
-<p>초점 깊이를 넓히면 피사체 앞뒤로 선명한 범위가 늘어납니다. 촬영 후 초점 보정 브러시로 경계를 다듬을 수 있어요.</p>
+<p>눈처럼 작은 부분에만 초점을 맞추려면 ‘매우 좁게’, 얼굴 전체를 선명하게 남기려면 ‘중간’으로 맞춰 보세요. 보케 강도로 앞뒤 흐림의 크기를 바꿀 수 있어요.</p>
 <p>후면 기본 카메라를 기준으로 약 50mm 화각을 만듭니다. P와 S는 가상 렌즈입니다. AI 심도와 보케는 촬영 뒤 자동 적용됩니다. 초점과 조명 제어는 카메라 지원 범위에 따라 달라져요. 사진은 이 기기에서만 처리합니다.</p>
 <div class="actions"><button id="install">앱 설치</button><button id="reset">초기화</button></div>
 <p id="installHelp" hidden>Chrome 메뉴에서 ‘홈 화면에 추가’를 누르고 ‘설치’를 선택하세요.</p>

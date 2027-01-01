@@ -108,7 +108,7 @@ function resetProfile(){
  clearAI(true);aiMode='full';planar=true;
  Object.assign(opticPrefs.p,{film:3,grain:14,power:75});
  Object.assign(opticPrefs.s,{film:0,grain:35,power:70});
- $('size').value=3;$('power').value=75;$('grain').value=14;$('light').value=0;
+ $('size').value=2;$('power').value=75;$('grain').value=14;$('light').value=0;
  lensUI();choose(3);applyAI()
 }
 
