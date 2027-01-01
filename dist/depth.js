@@ -63,8 +63,8 @@ function fullWorker(){
  const root='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
  const url='https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx';
  async function model(mirror){
-  let cache,resp;
-  try{cache=await caches.open('lumen-depth-anything-v2-q8');resp=await cache.match(url)}catch{}
+  let cache,resp,cached=false;
+  try{cache=await caches.open('lumen-depth-anything-v2-q8');resp=await cache.match(url);cached=!!resp}catch{}
   if(!resp&&mirror){
    try{
     const response=await fetch(mirror,{signal:AbortSignal.timeout(25000)});
@@ -76,18 +76,18 @@ function fullWorker(){
   if(hash!=='fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d'){
    await cache?.delete(url);throw Error('download')
   }
-  if(cache&&!resp)try{await cache.put(url,new Response(bytes))}catch{}
+  if(cache&&!cached)try{await cache.put(url,new Response(bytes))}catch{}
   return bytes
  }
- async function load(mirror){
+ async function load(mirror,serial){
   const [ort,buffer]=await Promise.all([import(root+'ort.wasm.min.mjs'),model(mirror)]);
-  ort.env.wasm.wasmPaths=root;ort.env.wasm.numThreads=1;ort.env.wasm.proxy=false;
+  ort.env.wasm.wasmPaths=root;ort.env.wasm.numThreads=!serial&&self.crossOriginIsolated?Math.max(1,Math.min(3,Math.floor((navigator.hardwareConcurrency||2)/2))):1;ort.env.wasm.proxy=false;
   const session=await ort.InferenceSession.create(new Uint8Array(buffer),{executionProviders:['wasm'],graphOptimizationLevel:'all'});
   return {session,ort}
  }
- self.onmessage=async({data:{rgba,w,h,id,mirror}})=>{
+ self.onmessage=async({data:{rgba,w,h,id,mirror,serial}})=>{
   try{
-   loaded??=load(mirror);
+   loaded??=load(mirror,serial);
    const {session,ort}=await loaded;
    self.postMessage({stage:'run',id});
    const n=518,N=n*n,arr=new Float32Array(N*3),mx=[.485,.456,.406],std=[.229,.224,.225];

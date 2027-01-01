@@ -10,7 +10,66 @@ function normalizeDepth(field){
  for(let i=0;i<n;i++)field.data[i]=sat((field.data[i]-lo)/span);
  return field
 }
-function depthMask(rgb,w,h,focus,size,field,a,side){
+// Align inverse depth to the photo once, before choosing a focal plane.
+// Smooth regions use continuous interpolation. At depth steps, compare both
+// surfaces to the local photo and downweight uncertain mixed-depth samples.
+function registerDepth(rgb,w,h,field){
+ const {w:W,h:H,data:m}=field,small=field.type==='lite';
+ const map=new Float32Array(w*h),guide=new Int32Array(W*H);
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++)
+  guide[y*W+x]=3*(Math.min(h-1,Math.floor((y+.5)*h/H))*w+Math.min(w-1,Math.floor((x+.5)*w/W)));
+ const jump=new Float32Array(W*H);
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+  const i=y*W+x,z=m[i];
+  jump[i]=Math.max(Math.abs(z-m[x?i-1:i]),Math.abs(z-m[x+1<W?i+1:i]),Math.abs(z-m[y?i-W:i]),Math.abs(z-m[y+1<H?i+W:i]))
+ }
+ const reach=jump.slice();
+ if(!small)for(let i=0;i<W*H;i++){
+  const x=i%W;
+  if(jump[i]<.05)continue;
+  if(x>0)reach[i-1]=Math.max(reach[i-1],jump[i]);
+  if(x<W-1)reach[i+1]=Math.max(reach[i+1],jump[i]);
+  if(i>=W)reach[i-W]=Math.max(reach[i-W],jump[i]);
+  if(i+W<W*H)reach[i+W]=Math.max(reach[i+W],jump[i])
+ }
+ const sx=W/w,sy=H/h;
+ for(let y=0,i=0;y<h;y++){
+  const yy=Math.min(H-1,Math.max(0,(y+.5)*sy-.5)),v=yy|0,b=yy-v,row=v*W,step=v+1<H?W:0;
+  for(let x=0;x<w;x++,i++){
+   const xx=Math.min(W-1,Math.max(0,(x+.5)*sx-.5)),u=xx|0,a=xx-u,j=row+u,k=j+(u+1<W?1:0);
+   const base=(m[j]*(1-a)+m[k]*a)*(1-b)+(m[j+step]*(1-a)+m[k+step]*a)*b;
+   const grad=Math.max(reach[j],reach[k],reach[j+step],reach[k+step]);
+   if(!small&&grad<.012){map[i]=base;continue}
+   const radius=small?1:grad>.028?3:2,rx=3*i,R=rgb[rx],G=rgb[rx+1],B=rgb[rx+2];
+   let total=0,mean=0,lo=2,hi=-1;
+   const x1=Math.min(W-1,u+radius+1),y1=Math.min(H-1,v+radius+1);
+   for(let t=Math.max(0,v-radius);t<=y1;t++){
+    const dy=(t-yy)**2;
+    for(let s=Math.max(0,u-radius);s<=x1;s++){
+     const n=t*W+s,g=guide[n],z=m[n],d=(s-xx)**2+dy;
+     const diff=(R-rgb[g])**2+(G-rgb[g+1])**2+(B-rgb[g+2])**2;
+     const support=small?1:1+Math.min(160,jump[n]*jump[n]*3600+reach[n]*reach[n]*180);
+     const weight=1/((d+(small?.35:1.54))**2*(1+diff/(small?1250:360))*support);
+     total+=weight;mean+=z*weight;
+     if(d<11){lo=Math.min(lo,z);hi=Math.max(hi,z)}
+    }
+   }
+   let z=mean/total;
+   if(!small){
+    const span=hi-lo;
+    if(span>.07){
+     const fraction=(z-lo)/span;
+     z+=.92*smooth((span-.07)/.17)*(lo+span*smooth((fraction-.16)/.68)-z)
+    }
+    z=base+(z-base)*smooth((grad-.012)/.025);
+   }
+   map[i]=z;
+  }
+ }
+ return map
+}
+const F_NUMBER=1.4;
+function depthMask(rgb,w,h,focus,size,field,a,side,cache){
  const {w:W,h:H,data:m}=field,small=field.type==='lite';
  const ix=Math.min(W-1,Math.floor(focus.x*W)),iy=Math.min(H-1,Math.floor(focus.y*H));
  const z=[],r=small||size<=2?1:3;
@@ -21,32 +80,14 @@ function depthMask(rgb,w,h,focus,size,field,a,side){
  const tol=[0,.012,.029,.105,.15,.215][size];
  const narrow=size<=2;
  const ramp=small?.08:[0,.032,.044,.092,.092,.092][size];
- function guide(u,v){return 3*(Math.min(h-1,Math.floor((v+.5)*h/H))*w+Math.min(w-1,Math.floor((u+.5)*w/W)))}
- const map=new Float32Array(w*h);
- for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++){
-  let xx=(x+.5)*W/w-.5,yy=(y+.5)*H/h-.5,dx=Math.floor(xx),dy=Math.floor(yy);
-  let sum=0,d=0,front=-1,back=2;
-  for(let v=Math.max(0,dy-1);v<=Math.min(H-1,dy+2);v++)for(let u=Math.max(0,dx-1);u<=Math.min(W-1,dx+2);u++){
-   let j=guide(u,v),k=i*3;
-   let diff=(rgb[k]-rgb[j])**2+(rgb[k+1]-rgb[j+1])**2+(rgb[k+2]-rgb[j+2])**2;
-   let dist=(u-xx)**2+(v-yy)**2;
-   const weight=1/((.35+dist)**2*(1+diff/(small?1250:620)));
-   const sample=m[v*W+u];
-   sum+=weight;d+=sample*weight;
-   if(dist<1.6){front=Math.max(front,sample);back=Math.min(back,sample)}
-  }
-  // At occlusion edges avoid inventing a third, mid-distance surface.
-  let depth=d/sum;
-  if(!small&&front-back>.075){
-   const t=(depth-back)/(front-back);
-   depth+=(back+(front-back)*smooth((t-.22)/.56)-depth)*.82*smooth((front-back-.075)/.12)
-  }
-  map[i]=depth
- }
+ const map=cache.map??=registerDepth(rgb,w,h,field);
  // Flood through coherent surfaces. Each path pays for its strongest boundary,
  // not the number of pixels from the focus point. Keep separate near/far signs.
- const n=w*h,cost=new Float32Array(n).fill(2);
+ const n=w*h,cost=small?new Float32Array(n).fill(2):null;
  const fx=Math.min(w-1,Math.floor(focus.x*w)),fy=Math.min(h-1,Math.floor(focus.y*h));
+ const seed=fy*w+fx;
+ let focal=Math.abs(map[seed]-center)>tol?map[seed]:.82*map[seed]+.18*center;
+ if(small){
  const xEdge=new Float32Array(n),yEdge=new Float32Array(n);
  function edge(i,j){
   const z=Math.abs(map[i]-map[j]);
@@ -58,9 +99,7 @@ function depthMask(rgb,w,h,focus,size,field,a,side){
   xEdge[i]=i%w?edge(i,i-1):2;yEdge[i]=i>=w?edge(i,i-w):2;
  }
  // Anchor on the tapped surface, even when the depth predictor misses a fine detail.
- let seed=fy*w+fx;
- let focal=Math.abs(map[seed]-center)>tol?map[seed]:.82*map[seed]+.18*center;
- if(small){
+
   // Reject isolated coarse depressions using evidence from the connected
   // material around the tap. Avoid treating a dark eye as distant scenery.
   const values=[];
@@ -71,19 +110,19 @@ function depthMask(rgb,w,h,focus,size,field,a,side){
   values.sort((x,y)=>x-y);
   const upper=values[Math.floor(.92*values.length)];
   focal=Math.max(focal,upper-.045);
- }
  for(let y=Math.max(0,fy-2);y<=Math.min(h-1,fy+2);y++)
   for(let x=Math.max(0,fx-2);x<=Math.min(w-1,fx+2);x++){
    let i=y*w+x;
    if(Math.abs(map[i]-focal)<.08||i===seed)cost[i]=0
   }
- for(let pass=0;pass<4;pass++){
+ for(let pass=0;pass<3;pass++){
   for(let i=1;i<n;i++)cost[i]=Math.min(cost[i],Math.max(cost[i-1],xEdge[i]),i<w?2:Math.max(cost[i-w],yEdge[i]));
   for(let i=n-2;i>=0;i--)cost[i]=Math.min(cost[i],Math.max(cost[i+1],xEdge[i+1]),i>=n-w?2:Math.max(cost[i+w],yEdge[i+w]));
  }
+ }
  for(let i=0;i<n;i++){
   const delta=map[i]-focal,dist=Math.abs(delta);
-  const connected=1-smooth((cost[i]-.18)/.63);
+  const connected=small?1-smooth((cost[i]-.18)/.63):1-smooth((dist-tol)/(.07+tol));
   // Allow natural depth variation across the same face, body or object.
   const near=delta>0;
   const band=tol*(1+connected*(small?1.2:narrow?.42:.75))*(near&&narrow?.89:1);
@@ -113,7 +152,7 @@ function depthMask(rgb,w,h,focus,size,field,a,side){
   a[i]=amount;side[i]=near?1:-1;
  }
 }
-function aperture(w,h,r){
+function aperture(w,h,r,cache={}){
  const stride=2*r+1,table=new Int16Array(7*28*stride*2);
  for(let zone=0;zone<=6;zone++)for(let angle=0;angle<28;angle++){
   const theta=angle*Math.PI/28,co=Math.cos(theta),si=Math.sin(theta);
@@ -126,19 +165,20 @@ function aperture(w,h,r){
    table[i]=Math.ceil(k-d);table[i+1]=Math.floor(k+d)
   }
  }
- const indexes=new Uint32Array(w*h);
+ if(cache.iris)return {table,indexes:cache.iris};
+ const indexes=cache.iris=new Uint8Array(w*h);
  for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++){
   const dx=x/w-.5,dy=y/h-.5;
   let zone=Math.min(6,Math.round(12*(dx*dx+dy*dy)));
   const angle=(Math.round(Math.atan2(dy*h,dx*w)*28/Math.PI)+28)%28;
-  indexes[i]=(zone*28+angle)*stride*2
+  indexes[i]=zone*28+angle
  }
  return {table,indexes}
 }
 
-function maskFor(rgb,w,h,focus,size,strokes,field,side=new Int8Array(w*h)){
+function maskFor(rgb,w,h,focus,size,strokes,field,side=new Int8Array(w*h),cache={}){
  const a=new Float32Array(w*h);
- if(field)depthMask(rgb,w,h,focus,size,field,a,side);
+ if(field)depthMask(rgb,w,h,focus,size,field,a,side,cache);
  else{
  const n=w*h,fg=new Float32Array(n),bg=new Float32Array(n),prior=new Float32Array(n);
  const radius=Math.min(w,h)*[0,.17,.245,.335,.44,.58][size];
@@ -203,27 +243,54 @@ function maskFor(rgb,w,h,focus,size,strokes,field,side=new Int8Array(w*h)){
 }
 // Linear-light aperture convolution. Prefix sums give each scan line of the disk
 // a constant cost, and a weighted denominator keeps in-focus edges out of the background.
-function disks(rgb,w,h,mask,radius,planar=false,side=null,sign=-1,level=1){
+function disks(rgb,w,h,mask,radius,planar=false,side=null,sign=-1,level=1,cache={}){
  const cover=sign===1?new Float32Array(w*h):null;
- const stride=5*(w+1),p=new Float64Array(stride*h),out=new Float32Array(w*h*3);
+ const stride=5*(w+1),p=cache.prefix??=new Float64Array(stride*h),out=new Float32Array(w*h*3);
+ const first=new Int32Array(h).fill(w),last=new Int32Array(h).fill(-1);
+ if(cache.planar!==planar||!cache.specular){
+  cache.planar=planar;
+  const values=cache.specular=new Float32Array(w*h);
+  for(let i=0;i<w*h;i++){
+   const idx=i*3,x=Math.max(rgb[idx],rgb[idx+1],rgb[idx+2])/255,t=x*x;
+   values[i]=1+(planar?2.75:1.65)*t*t*t*t*t
+  }
+ }
+ const spec=cache.specular;
  for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++){
   const k=y*stride+5*x,idx=3*i;
-  let hi=Math.max(rgb[idx],rgb[idx+1],rgb[idx+2])/255;
   const belongs=side?(sign>0?side[i]>0:side[i]<=0):true;
-  const alpha=belongs?smooth(mask[i]/.10)*(.015+.985*smooth(1-Math.abs(mask[i]-level)/.33)):0;
-  const v=alpha*(1+(planar?2.75:1.65)*Math.pow(hi,10));
+  const m=mask[i];
+  if(!belongs||m<=0){
+   p[k+5]=p[k];p[k+6]=p[k+1];p[k+7]=p[k+2];p[k+8]=p[k+3];p[k+9]=p[k+4];continue
+  }
+  const v=smooth(m/.10)*(.003+.997*smooth(1-Math.abs(m-level)/.29))*spec[i];
   for(let c=0;c<3;c++)p[k+5+c]=p[k+c]+rgb[idx+c]*rgb[idx+c]*v;
   p[k+8]=p[k+3]+v;
-  p[k+9]=p[k+4]+(belongs?smooth((mask[i]-level*.52)/.16)*smooth((level+.31-mask[i])/.22):0);
+  const alpha=cover?smooth((m-level*.52)/.16)*smooth((level+.31-m)/.22):0;
+  p[k+9]=p[k+4]+alpha;
+  if(cover?alpha>.001||Math.abs(m-level)<.27:Math.abs(m-level)<.27){
+   if(first[y]>x)first[y]=x;last[y]=x
+  }
  }
  const r=Math.max(1,Math.round(radius)),offset=new Int32Array(2*r+1);
- const iris=planar&&r>=3?aperture(w,h,r):null;
+ const iris=planar&&r>=3?aperture(w,h,r,cache):null;
  for(let dy=-r;dy<=r;dy++)offset[dy+r]=Math.floor(Math.sqrt((r+.42)**2-dy*dy));
- for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++){
-  if(!cover&&side&&(side[i]>0||mask[i]<.001||Math.abs(mask[i]-level)>.34))continue;
+ for(let y=0;y<h;y++){
+  let start=first[y],end=last[y];
+  if(cover){
+   for(let j=Math.max(0,y-r);j<=Math.min(h-1,y+r);j++){
+    start=Math.min(start,first[j]);end=Math.max(end,last[j])
+   }
+   if(end<0)continue;
+   start=Math.max(0,start-r);end=Math.min(w-1,end+r);
+  }
+  const top=Math.max(-r,-y),bottom=Math.min(r,h-1-y);
+  for(let x=start,i=y*w+x;x<=end;x++,i++){
+  if(!cover&&side&&(side[i]>0||mask[i]<=0||Math.abs(mask[i]-level)>.265))continue;
+  const base=iris?iris.indexes[i]*(4*r+2)+2*r:0;
   let red=0,g=0,b=0,den=0,area=0,alpha=0;
-  for(let j=Math.max(-r,-y);j<=Math.min(r,h-1-y);j++){
-   const k=(j+y)*stride,d=offset[j+r],idx=iris?iris.indexes[i]+2*(j+r):0;
+  for(let j=top;j<=bottom;j++){
+   const k=(j+y)*stride,d=offset[j+r],idx=base+2*j;
    const left=iris?iris.table[idx]:-d,right=iris?iris.table[idx+1]:d;
    const lo=k+5*Math.max(0,x+left),hi=k+5*Math.min(w,x+right+1);
    if(hi<=lo)continue;
@@ -234,19 +301,30 @@ function disks(rgb,w,h,mask,radius,planar=false,side=null,sign=-1,level=1){
   if(den<1e-7){for(let c=0;c<3;c++)out[i*3+c]=rgb[i*3+c];continue}
   out[i*3]=Math.sqrt(Math.max(0,red/den));out[i*3+1]=Math.sqrt(Math.max(0,g/den));out[i*3+2]=Math.sqrt(Math.max(0,b/den));
  }
+ }
  if(cover)out.cover=cover;
  return out;
 }
-function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,planar=false}){
+function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,planar=false},cache={}){
+ if(cache.source!==source){cache.source=source;cache.rgb=cache.map=cache.iris=cache.specular=cache.prefix=cache.layer=null}
+ if(cache.field!==field){cache.field=field;cache.map=cache.layer=null}
  const scale=Math.min(1,800/Math.max(W,H)),w=Math.round(W*scale),h=Math.round(H*scale);
- const rgb=new Float32Array(w*h*3),counts=new Uint16Array(w*h);
+ if(!cache.rgb){
+ const rgb=cache.rgb=new Float32Array(w*h*3),counts=new Uint16Array(w*h);
  for(let y=0,i=0;y<H;y++)for(let x=0;x<W;x++,i+=4){
   const k=Math.floor(y*h/H)*w+Math.floor(x*w/W);
   counts[k]++;rgb[3*k]+=source[i];rgb[3*k+1]+=source[i+1];rgb[3*k+2]+=source[i+2];
  }
  for(let i=0;i<rgb.length;i++)rgb[i]/=counts[Math.floor(i/3)];
- const side=new Int8Array(w*h),mask=maskFor(rgb,w,h,focus,size,strokes,field,side);
- const rad=Math.min(w,h)*(planar?.032:.037)*power/100;
+ }
+ const rgb=cache.rgb;
+ const key=JSON.stringify([focus,size,strokes,power,planar]);
+ if(!cache.layer||cache.key!==key){
+ const side=new Int8Array(w*h),mask=maskFor(rgb,w,h,focus,size,strokes,field,side,cache);
+ // Relative disparity is not metric distance. Calibrate the maximum
+ // circle of confusion to the entrance pupil of a virtual 50 mm lens.
+ const pupilMM=50/F_NUMBER;
+ const rad=Math.min(w,h)*(.000896*pupilMM)*power/100;
  const layer=new Float32Array(w*h*4);
  if(power){
   // Defocus varies continuously on either side of the focal distance.
@@ -256,20 +334,23 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
    let max=0;
    for(let i=0;i<w*h;i++)if((side[i]>0)===(sign>0))max=Math.max(max,mask[i]);
    let prev=rgb;
+   if(max<=0)continue;
    const spill=sign===1?new Float32Array(w*h*4):null;
+   const coverage=spill?new Float32Array(w*h):null;
    for(let j=1;j<levels.length&&levels[j-1]<max;j++){
-    const lo=levels[j-1],hi=levels[j],next=disks(rgb,w,h,mask,rad*hi,planar,side,sign,hi);
+    const lo=levels[j-1],hi=levels[j],next=disks(rgb,w,h,mask,rad*hi,planar,side,sign,hi,cache);
     for(let i=0;i<w*h;i++){
      const same=(side[i]>0)===(sign>0),m=mask[i],k=4*i;
      if(same&&m>=lo&&m<=hi){
       const f=smooth((m-lo)/(hi-lo));
       for(let c=0;c<3;c++)layer[k+c]=prev[i*3+c]+(next[i*3+c]-prev[i*3+c])*f;
+      if(coverage)coverage[i]=(prev.cover?prev.cover[i]:1)*(1-f)+next.cover[i]*f;
       layer[k+3]=smooth(m/(field&&size<=2?.135:.19))*Math.min(1,power/20)
      }
      if(spill&&next.cover[i]>.003&&(!same||m<hi)){
       // Spread defocused foreground across both sides of an occluding edge.
       // The sign at a single pixel is unreliable on whiskers and thin objects.
-      const guard=field&&size<=2?.53+.47*smooth(m/.13):1;
+      const guard=.99+.01*smooth(m/.13);
       const opacity=next.cover[i]*(same?smooth((hi-m)/.20):1)*Math.min(1,rad/5)*guard;
       if(opacity>spill[k+3]){
        for(let c=0;c<3;c++)spill[k+c]=next[i*3+c];
@@ -279,8 +360,33 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
     }
     prev=next
    }
+   if(spill&&max>.24&&rad>1){
+    // Extend the nearest visible backdrop under a defocused foreground.
+    // Fade the inside of the silhouette too, not just its outside fringe.
+    const n=w*h,nearest=new Int32Array(n),distance=new Uint16Array(n);
+    for(let i=0;i<n;i++){
+     nearest[i]=i;
+     if(side[i]>0&&mask[i]>.105){
+      distance[i]=65534;
+      if(i%w&&distance[i-1]<distance[i]){nearest[i]=nearest[i-1];distance[i]=distance[i-1]+1}
+      if(i>=w&&distance[i-w]<distance[i]){nearest[i]=nearest[i-w];distance[i]=distance[i-w]+1}
+     }
+    }
+    for(let i=n-1;i>=0;i--){
+     if(!distance[i])continue;
+     if(i%w<w-1&&distance[i+1]<distance[i]){nearest[i]=nearest[i+1];distance[i]=distance[i+1]+1}
+     if(i<n-w&&distance[i+w]<distance[i]){nearest[i]=nearest[i+w];distance[i]=distance[i+w]+1}
+     if(distance[i]>rad*mask[i]+1||coverage[i]>.997)continue;
+     const s=nearest[i],p=s*4,k=i*4,old=layer[p+3],f=(1-smooth(coverage[i]))*smooth((mask[i]-.17)/.18)*smooth((rad-1)/3);
+     for(let c=0;c<3;c++){
+      const bg=layer[p+c]*old+rgb[3*s+c]*(1-old);
+      layer[k+c]+=(bg-layer[k+c])*f
+     }
+    }
+   }
    if(spill)for(let i=0;i<w*h;i++){
-    const k=i*4,opacity=smooth(spill[k+3]/.53);
+    if(side[i]>0&&mask[i]>.17)continue;
+    const k=i*4,opacity=smooth(spill[k+3]);
     if(opacity<=0)continue;
     const old=layer[k+3]*(1-opacity);
     for(let c=0;c<3;c++)layer[k+c]=(layer[k+c]*old+spill[k+c]*opacity)/(old+opacity);
@@ -288,6 +394,13 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
    }
   }
  }
+ // Interpolate premultiplied RGB so transparent pixels cannot leave a dark outline.
+ for(let k=0;k<layer.length;k+=4){
+  const alpha=layer[k+3];layer[k]*=alpha;layer[k+1]*=alpha;layer[k+2]*=alpha
+ }
+ cache.key=key;cache.layer=layer
+ }
+ const layer=cache.layer;
  const out=new Uint8ClampedArray(source.length),gain=2**(ev*.5),lut=new Float32Array(4096);
  for(let i=0;i<lut.length;i++){
   let v=i/2048;
@@ -308,20 +421,31 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
   for(let x=0;x<W;x++,i+=4){
    const xx=Math.max(0,(x+.5)*w/W-.5),x0=Math.floor(xx),u=xx-x0,dx=x0===w-1?0:4;
    const q=(y0*w+x0)*4,aa=(1-u)*(1-v),ab=u*(1-v),ac=(1-u)*v,ad=u*v;
-   const at=k=>layer[k]*aa+layer[k+dx]*ab+layer[k+dy]*ac+layer[k+dx+dy]*ad;
-   let m=at(q+3);
-   // Refine the matte at native photo resolution along hair and object edges.
-   let local=q,weight=0;
-   if(m>.002&&m<.998){
-    let best=1e8;
-    for(let corner=0;corner<4;corner++){
-     const p=q+(corner&1?dx:0)+(corner&2?dy:0),index=(p>>2)*3;
-     const diff=(rgb[index]-source[i])**2+(rgb[index+1]-source[i+1])**2+(rgb[index+2]-source[i+2])**2;
-     const score=diff+340*((corner&1?1-u:u)**2+(corner&2?1-v:v)**2);
-     if(score<best){best=score;local=p}
+   const q1=q+dx,q2=q+dy,q3=q1+dy;
+   const a=layer[q+3],b1=layer[q1+3],c1=layer[q2+3],d1=layer[q3+3];
+   let m=a*aa+b1*ab+c1*ac+d1*ad;
+   let rr=0,gg=0,bb=0;
+   if(m>0){
+    rr=layer[q]*aa+layer[q1]*ab+layer[q2]*ac+layer[q3]*ad;
+    gg=layer[q+1]*aa+layer[q1+1]*ab+layer[q2+1]*ac+layer[q3+1]*ad;
+    bb=layer[q+2]*aa+layer[q1+2]*ab+layer[q2+2]*ac+layer[q3+2]*ad;
+    // A soft, joint bilateral matte at native resolution. Sample across a
+    // wider footprint only in ambiguous outline pixels, never on flat areas.
+    const range=Math.max(a,b1,c1,d1)-Math.min(a,b1,c1,d1);
+    if(range>.22&&scale<1){
+     let den=0,red=0,green=0,blue=0,al=0;
+     for(let t=Math.max(0,y0-1);t<=Math.min(h-1,y0+2);t++){
+      const ry=(t-yy)**2;
+      for(let j=Math.max(0,x0-1);j<=Math.min(w-1,x0+2);j++){
+       const n=t*w+j,k=3*n,p=4*n;
+       const diff=(rgb[k]-source[i])**2+(rgb[k+1]-source[i+1])**2+(rgb[k+2]-source[i+2])**2;
+       const wt=1/((1+diff/340)*(.58+ry+(j-xx)**2)**2);
+       den+=wt;al+=wt*layer[p+3];red+=wt*layer[p];green+=wt*layer[p+1];blue+=wt*layer[p+2]
+      }
+     }
+     const f=.97*smooth((range-.22)/.35);
+     m+=(al/den-m)*f;rr+=(red/den-rr)*f;gg+=(green/den-gg)*f;bb+=(blue/den-bb)*f
     }
-    weight=.83*smooth(Math.abs(m-layer[local+3])*3.5);
-    m+=weight*(layer[local+3]-m)
    }
    let detail=0;
    if(m<.85&&x>0&&x+1<W&&y>0&&y+1<H){
@@ -330,8 +454,10 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
     detail=.44*Math.max(-17,Math.min(17,contrast))*smooth((Math.abs(contrast)-1)/5);
    }
    const d=(x/W-.5)**2+(y/H-.5)**2,light=gain*(1-(planar?.46:.64)*d*d);
-   const tone=c=>lut[Math.max(0,Math.min(4095,Math.round(((source[i+c]+detail)*(1-m)+(at(q+c)*(1-weight)+layer[local+c]*weight)*m)*light*2048/255)))];
-   let r=tone(0),g=tone(1),b=tone(2);
+   const factor=light*2048/255,sharp=1-m;
+   let r=lut[Math.max(0,Math.min(4095,Math.round(((source[i]+detail)*sharp+rr)*factor)))],
+       g=lut[Math.max(0,Math.min(4095,Math.round(((source[i+1]+detail)*sharp+gg)*factor)))],
+       b=lut[Math.max(0,Math.min(4095,Math.round(((source[i+2]+detail)*sharp+bb)*factor)))];
    let l=.27*r+.62*g+.11*b,s=l/255;
    if(planar){
     const chroma=1.055-.055*smooth((s-.7)/.3);
@@ -346,8 +472,15 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
  }
  return out;
 }
-if(typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope)self.onmessage=e=>{
- try {const data=develop(e.data);self.postMessage({data},[data.buffer])}
- catch(error){self.postMessage({error:String(error)})}
-};
-if(typeof module!=='undefined')module.exports={develop,disks,maskFor,normalizeDepth,aperture};
+if(typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope){
+ const cache={};
+ self.onmessage=({data:params})=>{
+  try{
+   if(!params.source)params.source=cache.source;
+   if(params.field===undefined)params.field=cache.field;
+   const data=develop(params,cache);
+   self.postMessage({data},[data.buffer])
+  }catch(error){self.postMessage({error:String(error)})}
+ }
+}
+if(typeof module!=='undefined')module.exports={develop,disks,maskFor,normalizeDepth,aperture,registerDepth};

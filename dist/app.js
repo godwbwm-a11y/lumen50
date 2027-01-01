@@ -11,9 +11,9 @@ let track,stream,source,worker,installEvent,notice,stroke,paused=false,waiting=f
 let mode='standby',film=0,timer=0,ev=0,focus={x:.48,y:.31},strokes=[],tool='point',saved=false,dirty=false;
 let planar=true,aiMode='full',liteField,fullField,fullTask,field=null,fullBusy=false;
 let fullTimer=0,fullID=0,showMap=false;
-const opticPrefs={p:{film:3,grain:14,power:75},s:{film:0,grain:35,power:70}};
+const opticPrefs={p:{film:3,grain:14,power:75},s:{film:0,grain:35,power:75}};
 function lensUI(){
- $('lens').textContent=planar?'P 50 / 1.4':'S 50 / 1.2';
+ $('lens').textContent=planar?'P 50 / 1.4':'S 50 / 1.4';
  $('lens').setAttribute('aria-label',planar?'플라나 모드, 렌즈 변경':'클래식 모드, 렌즈 변경');
  $('lens').setAttribute('data-profile',planar?'P':'S');
  $('planar').setAttribute('aria-pressed',String(planar));$('classic').setAttribute('aria-pressed',String(!planar));
@@ -72,21 +72,25 @@ function applyAI(initial=false){
  else return requestFull(initial);
  updateDepthUI();render(initial)
 }
-function requestFull(initial){
+function makeDepthWorker(){
+ const link=URL.createObjectURL(new Blob(['('+fullWorker.toString()+')()'],{type:'text/javascript'}));
+ try{return new Worker(link)}finally{URL.revokeObjectURL(link)}
+}
+function requestFull(initial,serial=false){
  const key=++fullID;fullBusy=true;
- worker?.terminate();worker=null;job++;field=null;
+ worker?.terminate();worker=null;sentField=null;rendering=false;job++;field=null;
  show('busy',false);$('shutter').disabled=true;$('message').textContent='';updateDepthUI();
  toast('정밀 AI 준비 중 · 최초 약 40MB',90000);
  const fallback=()=>{
   if(key!==fullID)return;
+  if(!serial&&globalThis.crossOriginIsolated){
+   clearAI(true);return requestFull(initial,true)
+  }
   clearAI(true);aiMode='lite';applyAI(false);
   if(field)toast('정밀 모델을 실행하지 못해 경량 AI로 전환했어요.',4200)
  };
  try{
-  if(!fullTask){
-   const link=URL.createObjectURL(new Blob(['('+fullWorker.toString()+')()'],{type:'text/javascript'}));
-   try{fullTask=new Worker(link)}finally{URL.revokeObjectURL(link)}
-  }
+  fullTask??=makeDepthWorker();
   fullTask.onerror=fallback;
   fullTask.onmessage=({data})=>{
    if(data.id!==key||key!==fullID)return;
@@ -96,9 +100,9 @@ function requestFull(initial){
    field=fullField;clearTimeout(fullTimer);fullBusy=false;show('toast',false);
    updateDepthUI();render(initial)
   };
-  fullTimer=setTimeout(fallback,90000);
+  fullTimer=setTimeout(fallback,serial||!globalThis.crossOriginIsolated?90000:55000);
   const scale=518/Math.max(source.width,source.height),w=Math.max(1,Math.round(source.width*scale)),h=Math.max(1,Math.round(source.height*scale)),rgba=downsample(w,h);
-  fullTask.postMessage({id:key,rgba,w,h,mirror:window.location?.protocol==='https:'?new URL('./models/depth-v2-q8.onnx',window.location.href).href:null},[rgba.buffer])
+  fullTask.postMessage({id:key,serial,rgba,w,h,mirror:window.location?.protocol==='https:'?new URL('./models/depth-v2-q8.onnx',window.location.href).href:null},[rgba.buffer])
  }catch{fallback()}
 }
 for(const option of ['lite','full','off'])$('ai_'+option).onclick=()=>{
@@ -107,7 +111,7 @@ for(const option of ['lite','full','off'])$('ai_'+option).onclick=()=>{
 function resetProfile(){
  clearAI(true);aiMode='full';planar=true;
  Object.assign(opticPrefs.p,{film:3,grain:14,power:75});
- Object.assign(opticPrefs.s,{film:0,grain:35,power:70});
+ Object.assign(opticPrefs.s,{film:0,grain:35,power:75});
  $('size').value=2;$('power').value=75;$('grain').value=14;$('light').value=0;
  lensUI();choose(3);applyAI()
 }
@@ -370,36 +374,47 @@ async function capture(){
  finally{show('count',false);waiting=false;if(mode!=='edit'){$('message').textContent='';$('shutter').disabled=false}}
 }
 function edit(c,p){
- stop();source=c;mode='edit';strokes=[];saved=false;clearTimeout(notice);show('toast',false);
+ stop();worker?.terminate();worker=null;sentField=null;rendering=false;source=c;mode='edit';strokes=[];saved=false;clearTimeout(notice);show('toast',false);
  result.width=c.width;result.height=c.height;
  const previewScale=Math.min(1,1280/Math.max(c.width,c.height));
  paint.width=Math.round(c.width*previewScale);paint.height=Math.round(c.height*previewScale);
  $('resolution').textContent=captureType+' · '+c.width+' × '+c.height;
  result.getContext('2d').drawImage(c,0,0);layout();setFocus(p);fullField=liteField=field=null;applyAI(true)
 }
+let sentField,rendering=false;
 function render(initial=false){
  if(fullBusy)return;
  if(mode!=='edit')return;
- dirty=false;saved=false;worker?.terminate();const id=++job;
+ dirty=false;saved=false;
+ if(rendering){worker?.terminate();worker=null}
+ const id=++job;rendering=true;
  show('busy',true);$('shutter').disabled=true;$('message').textContent='현상 중';
  const W=source.width,H=source.height;
- const pixels=source.getContext('2d').getImageData(0,0,W,H).data;
+
  function finish(data){
   if(job!==id)return;
-  worker?.terminate();worker=null;show('busy',false);$('shutter').disabled=false;
-  if(!data){toast('현상에 실패해 원본을 표시합니다');result.getContext('2d').drawImage(source,0,0);$('message').textContent='원본 저장';return}
+  rendering=false;show('busy',false);$('shutter').disabled=false;
+  if(!data){worker?.terminate();worker=null;toast('현상에 실패해 원본을 표시합니다');result.getContext('2d').drawImage(source,0,0);$('message').textContent='원본 저장';return}
   result.getContext('2d').putImageData(new ImageData(data,W,H),0,0);
   $('message').textContent='JPEG 저장';
   if(initial)toast(captureType==='미리보기 대체'?'고해상도 사진을 받지 못해 미리보기를 사용했어요':'사진을 누르면 그 거리에 초점을 맞춥니다',2600)
  }
  function local(){
   if(job!==id)return;
+  worker?.terminate();worker=null;
   try{finish(develop({...settings(),W,H,source:source.getContext('2d').getImageData(0,0,W,H).data}))}
   catch{finish(null)}
  }
  try{
-  worker=new Worker('./optics.js');worker.onmessage=e=>finish(e.data.data);
-  worker.onerror=local;worker.postMessage({...settings(),W,H,source:pixels},[pixels.buffer])
+  const params={...settings(),W,H},transfer=[];
+  if(!worker){
+   worker=new Worker('./optics.js');
+   params.source=source.getContext('2d').getImageData(0,0,W,H).data;
+   transfer.push(params.source.buffer)
+  }else if(sentField===field)delete params.field;
+  sentField=field;
+  worker.onmessage=e=>e.data.error?local():finish(e.data.data);
+  worker.onerror=local;worker.postMessage(params,transfer)
  }catch{local()}
 }
 function pickTool(id){
@@ -439,7 +454,7 @@ $('compareBtn').onpointerdown=e=>{
 };
 $('compareBtn').onlostpointercapture=()=>{paint.width=paint.width};
 function exitEdit(){
- clearAI();fullField=liteField=field=null;job++;worker?.terminate();worker=null;if(source)source.width=1;source=null;mode='standby';show('busy',false);show('toast',false);$('shutter').disabled=false;
+ clearAI();sentField=fullField=liteField=field=null;job++;worker?.terminate();worker=null;if(source)source.width=1;source=null;mode='standby';show('busy',false);show('toast',false);$('shutter').disabled=false;
  result.width=paint.width=1;
  layout();setFocus({x:.5,y:.5});start()
 }
@@ -450,7 +465,7 @@ function save(){
  const revision=job;
  result.toBlob(blob=>{
   if(!blob||revision!==job)return toast('사진을 다시 저장해 주세요');
-  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=(planar?'LUMEN50_P14_':'LUMEN50_S12_')+Date.now()+'.jpg';
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=(planar?'LUMEN50_P14_':'LUMEN50_S14_')+Date.now()+'.jpg';
   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
   saved=true;toast('JPEG 다운로드 요청 · '+result.width+' × '+result.height,2600)
  },'image/jpeg',.985)
