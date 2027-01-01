@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#121314">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>LUMEN 50 · Planar</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icon-192.png">
+<link rel="apple-touch-icon" href="./icon-192.png">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<svg style="display:none" xmlns="http://www.w3.org/2000/svg">
+<symbol id="grid" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18m6-18v18M3 9h18M3 15h18"/></symbol>
+<symbol id="timer" viewBox="0 0 24 24"><circle cx="12" cy="14" r="8"/><path d="M10 2h4m-2 0v3m6 3 2-2m-8 8 3-4"/></symbol>
+<symbol id="tune" viewBox="0 0 24 24"><path d="M3 5h9m4 0h5M3 12h3m4 0h11M3 19h11m4 0h3"/><circle cx="14" cy="5" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="19" r="2"/></symbol>
+<symbol id="lightning" viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></symbol>
+<symbol id="cam" viewBox="0 0 24 24"><path d="M5 6h2l2-3h6l2 3h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/></symbol>
+<symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+<symbol id="save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></symbol>
+<symbol id="compare" viewBox="0 0 24 24"><path d="M12 2v20M9 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4m6-14h4a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-4"/></symbol>
+</svg>
+<main id="app">
+<header>
+<h1>LUMEN <b>50</b></h1>
+<div class="row" id="liveTools">
+<button id="gridBtn" aria-label="격자선" aria-pressed="false"><svg><use href="#grid"/></svg></button>
+<button id="timerBtn" aria-label="타이머 끔"><svg><use href="#timer"/></svg><small></small></button>
+</div>
+<div class="row" id="editTools" hidden>
+<button id="mapBtn" hidden aria-pressed="false">깊이</button><button id="compareBtn" aria-label="누르는 동안 원본 보기"><svg><use href="#compare"/></svg>원본</button>
+</div>
+<button id="settings" aria-label="카메라 설정"><svg><use href="#tune"/></svg></button>
+</header>
+<section id="finder">
+<div id="frame">
+<img id="poster" src="./sample.jpg" alt="카메라 대기 화면">
+<video muted playsinline id="video" hidden></video>
+<canvas id="result" hidden></canvas>
+<canvas id="depthMap" hidden></canvas><canvas id="paint" hidden></canvas>
+<div id="thirds" hidden></div>
+<div id="marks"><i></i><i></i><i></i><i></i></div>
+<div id="focus"><i></i><i></i><i></i><i></i></div>
+<span id="standby">카메라 대기</span>
+<button id="start"><svg><use href="#cam"/></svg>카메라 켜기</button>
+<div id="count" hidden></div>
+<div id="busy" hidden><i></i>현상 중</div>
+<div id="toast" role="status" hidden></div>
+</div>
+</section>
+<section id="deck">
+<div id="data"><button id="lens">P 50 / 1.4</button><button id="ai">AI 경량</button><span id="ev">EV 0.0</span></div>
+<span id="message" aria-live="polite"></span>
+<div id="exposure">
+<div id="ticks"></div><div id="needle"></div>
+<div id="numbers"><span>−2</span><span>−1</span><span>0</span><span>+1</span><span>+2</span></div>
+<input id="light" type="range" min="-6" max="6" value="0" aria-label="노출 보정">
+</div>
+<div id="brushTools" hidden><button id="point">초점</button><button id="keep">선명하게</button><button id="blur">흐리게</button><button id="undo">실행 취소</button></div>
+<div class="controls">
+<button class="side" id="torch" aria-pressed="false" disabled><span class="mount"><svg><use href="#lightning"/></svg></span><span id="lamp">조명</span></button>
+<button class="side" id="back" hidden><span class="mount"><svg><use href="#close"/></svg></span>다시 촬영</button>
+<button id="shutter" aria-label="카메라 켜기"><span><svg hidden id="saveIcon"><use href="#save"/></svg></span></button>
+<button class="side" id="filmBtn"><span class="roll"><b>400</b></span><span id="filmName">컬러 400</span></button>
+</div>
+</section>
+<dialog id="sheet"><div class="heading"><h2 id="title">카메라 설정</h2><button aria-label="닫기" id="dismiss"><svg><use href="#close"/></svg></button></div>
+<section id="options">
+<div id="editModes" hidden><label>초점 보정<button id="brush" class="pill">브러시 열기</button></label></div>
+<label>보케 강도<output id="powerValue">75%</output></label>
+<input type="range" id="power" min="0" max="100" value="75" aria-label="보케 강도">
+<label>초점 영역<output id="sizeValue">중간</output></label>
+<input id="size" type="range" min="1" max="5" value="3" aria-label="초점 영역">
+<label>필름 입자<output id="grainValue">14%</output></label>
+<input type="range" id="grain" min="0" max="100" value="14" aria-label="필름 입자">
+<p>사진을 눌러 선명하게 남길 곳을 선택하세요. 촬영 후 초점 보정 브러시로 경계를 다듬을 수 있어요.</p>
+<p>후면 기본 카메라를 기준으로 약 50mm 화각을 만듭니다. P와 S는 가상 렌즈입니다. AI 심도와 보케는 촬영 뒤 자동 적용됩니다. 초점과 조명 제어는 카메라 지원 범위에 따라 달라져요. 사진은 이 기기에서만 처리합니다.</p>
+<div class="actions"><button id="install">앱 설치</button><button id="reset">초기화</button></div>
+<p id="installHelp" hidden>Chrome 메뉴에서 ‘홈 화면에 추가’를 누르고 ‘설치’를 선택하세요.</p>
+<button class="primary" id="done">완료</button>
+</section>
+<section id="profiles" class="choices" hidden>
+<button id="planar"><b>P</b><span>Planar T* &nbsp; 50mm ƒ/1.4<small>맑은 중간톤과 은은한 빛망울</small></span></button>
+<button id="classic"><b>S</b><span>Classic &nbsp; 50mm ƒ/1.2<small>따뜻한 필름색과 부드러운 원형 보케</small></span></button>
+<p>실제 렌즈의 느낌을 참고한 소프트웨어 효과입니다. 렌즈마다 필름, 입자와 보케 설정을 따로 기억합니다.</p>
+</section>
+<section id="depthOptions" class="choices" hidden>
+<button id="ai_lite"><span>경량 AI<small>내장 신경망으로 빠르게 분석 · 오프라인 가능</small></span></button>
+<button id="ai_full"><span>정밀 AI<small>Depth Anything V2 Small · 첫 실행 시 약 40MB 다운로드</small></span></button>
+<button id="ai_off"><span>AI 끔<small>선택한 지점과 색상 경계를 기준으로 보정</small></span></button>
+<p>촬영 후 선명하게 남길 곳을 누르세요. ‘깊이’에서 밝게 표시되는 부분이 가까운 곳입니다. 머리카락이나 유리처럼 경계가 복잡한 곳은 설정에서 브러시로 다듬을 수 있어요.</p>
+<p>경량 모델은 합성 장면으로 학습했습니다. 정밀 모드는 인터넷에서 실행 파일과 모델을 받고 기기에서 사진을 처리합니다. 실행에 실패하면 경량으로 전환합니다.</p></section>
+<section id="films" hidden></section>
+<section id="trouble" hidden><p id="reason"></p><button class="primary" id="retry">카메라 다시 연결</button></section>
+<section id="discard" hidden><p>아직 저장하지 않은 결과가 사라집니다.</p><button class="primary" id="leave">저장 없이 돌아가기</button><button class="primary alt" id="stay">계속 편집</button></section>
+</dialog>
+</main>
+<script src="./optics.js"></script>
+<script src="./depth.js"></script>
+<script src="./app.js"></script>
+</body></html>

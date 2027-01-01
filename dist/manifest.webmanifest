@@ -1,0 +1,6 @@
+{
+ "id":"./","name":"LUMEN 50 · AI 필름 카메라","short_name":"LUMEN 50","lang":"ko",
+ "start_url":"./","scope":"./","display":"standalone","background_color":"#121314","theme_color":"#121314",
+ "description":"50mm의 시선과 필름의 온기를 담는 개인 카메라",
+ "icons":[{"src":"./icon-192.png","sizes":"192x192","type":"image/png"},{"src":"./icon-512.png","sizes":"512x512","type":"image/png"},{"src":"./icon-512.png","sizes":"512x512","type":"image/png","purpose":"maskable"}]
+}
