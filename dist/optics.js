@@ -152,28 +152,82 @@ function depthMask(rgb,w,h,focus,size,field,a,side,cache){
   a[i]=amount;side[i]=near?1:-1;
  }
 }
-function aperture(w,h,r,cache={}){
- const stride=2*r+1,table=new Int16Array(7*28*stride*2);
- for(let zone=0;zone<=6;zone++)for(let angle=0;angle<28;angle++){
-  const theta=angle*Math.PI/28,co=Math.cos(theta),si=Math.sin(theta);
-  const t=(1-.26*zone/6)**-2-1,A=1+t*co*co,B=t*co*si,C=1+t*si*si;
-  for(let y=-r;y<=r;y++){
-   const i=((zone*28+angle)*stride+y+r)*2;
-   const inside=(r+.42)**2-(C-B*B/A)*y*y;
-   if(inside<0){table[i]=1;table[i+1]=0;continue}
-   const d=Math.sqrt(inside/A),k=-B*y/A;
-   table[i]=Math.ceil(k-d);table[i+1]=Math.floor(k+d)
+// Find compact, high-contrast light sources before resizing discards their
+// brightest pixels. Suppress bright walls, edges and significant texture.
+function findLights(peaks,rgb,w,h){
+ const lights=[],queue=new Int32Array(w*h);
+ for(let start=0;start<peaks.length;start++){
+  if(!peaks[start])continue;
+  let head=0,tail=1,flux=0,X=0,Y=0,R=0,G=0,B=0,top=0;
+  let xmin=w,xmax=0,ymin=h,ymax=0;
+  queue[0]=start;
+  const first=peaks[start];peaks[start]=0;
+  // Negative entries mark queued neighbours without losing their colours.
+  while(head<tail){
+   const i=queue[head++],x=i%w,y=i/w|0;
+   const color=i===start?first:peaks[i];peaks[i]=0;
+   const r=color&255,g=(color>>>8)&255,b=(color>>>16)&255;
+   const bright=.84*Math.max(r,g,b)+.16*(.25*r+.65*g+.1*b);
+   const energy=((bright-192)/63)**2;
+   top=Math.max(top,.54*bright+.46*Math.max(r,g,b));flux+=energy;
+   X+=x*energy;Y+=y*energy;R+=r*energy;G+=g*energy;B+=b*energy;
+   xmin=Math.min(xmin,x);xmax=Math.max(xmax,x);ymin=Math.min(ymin,y);ymax=Math.max(ymax,y);
+   for(let v=Math.max(0,y-1);v<=Math.min(h-1,y+1);v++){
+    for(let u=Math.max(0,x-1);u<=Math.min(w-1,x+1);u++){
+     const j=v*w+u;
+     if(peaks[j]>0){queue[tail++]=j;peaks[j]|=0x80000000}
+    }
+   }
+  }
+  const width=xmax-xmin+1,height=ymax-ymin+1,extent=Math.max(width,height);
+  if(extent>26||top<211||flux<.065||extent>3*Math.min(width,height)+1||tail<.26*width*height)continue;
+  const x=X/flux,y=Y/flux;
+  let count=0,contrast=0;
+  const step=2+.68*extent;
+  for(let j=0;j<12;j++){
+   const t=j*Math.PI/6,xx=Math.round(x+step*Math.cos(t)),yy=Math.round(y+step*Math.sin(t));
+   if(xx<0||yy<0||xx>=w||yy>=h)continue;
+   const p=(yy*w+xx)*3;
+   const local=.25*rgb[p]+.65*rgb[p+1]+.10*rgb[p+2];
+   contrast+=smooth((top-local-31)/112);count++
+  }
+  const strength=smooth((contrast/Math.max(1,count)-.30)/.60)*smooth((top-211)/40);
+  if(strength>.01)lights.push({x,y,r:R/flux,g:G/flux,b:B/flux,flux,strength,extent})
+ }
+ return lights
+}
+// Scatter the extra radiance of clipped lights at the continuous source
+// radius. This avoids the two concentric rims from interpolated blur levels.
+function renderLights(lights,layer,mask,side,w,h,rad,planar){
+ for(const light of lights){
+  const {x,y,r,g,b,flux,strength,extent}=light;
+  const at=Math.round(y)*w+Math.round(x),m=mask[at],radius=rad*m;
+  if(radius<1.25||extent>2.3*radius)continue;
+  const energy=strength*smooth((radius-1.25)/2.25)*smooth((2.3-extent/radius)/1.55)*
+   (planar?.72:.58)*flux/(flux+1.15+.018*radius*radius);
+  if(energy<.001)continue;
+  const reach=radius*1.5,inv=1/(radius*radius),edge=Math.min(.42,.10+.75/radius);
+  for(let v=Math.max(0,Math.ceil(y-reach));v<=Math.min(h-1,y+reach);v++){
+   const dy=(v-y)**2;
+   for(let u=Math.max(0,Math.ceil(x-reach));u<=Math.min(w-1,x+reach);u++){
+    const i=v*w+u,p=i*4;
+    if(!layer[p+3]||side[at]<=0&&side[i]>0)continue;
+    const q=((u-x)**2+dy)*inv;
+    if(q>=2.25)continue;
+    const d=Math.sqrt(q);
+    const disk=(1-.16*q)*smooth((1+edge-d)/(2*edge));
+    const glow=.075*smooth(1-d/1.5)+.022*smooth((1.5-d)/.68);
+    const visible=side[at]>0?1:1-smooth((m-mask[i]-.07)/.21);
+    const amp=energy*(disk+glow)*visible;
+    if(amp<=0)continue;
+    for(let c=0;c<3;c++){
+     const value=layer[p+c],lightChannel=c===0?r:c===1?g:b;
+     const add=amp*(lightChannel/255)**2;
+     layer[p+c]=Math.sqrt((value*value+65025*add)/(1+add))
+    }
+   }
   }
  }
- if(cache.iris)return {table,indexes:cache.iris};
- const indexes=cache.iris=new Uint8Array(w*h);
- for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++){
-  const dx=x/w-.5,dy=y/h-.5;
-  let zone=Math.min(6,Math.round(12*(dx*dx+dy*dy)));
-  const angle=(Math.round(Math.atan2(dy*h,dx*w)*28/Math.PI)+28)%28;
-  indexes[i]=zone*28+angle
- }
- return {table,indexes}
 }
 
 function maskFor(rgb,w,h,focus,size,strokes,field,side=new Int8Array(w*h),cache={}){
@@ -252,7 +306,7 @@ function disks(rgb,w,h,mask,radius,planar=false,side=null,sign=-1,level=1,cache=
   const values=cache.specular=new Float32Array(w*h);
   for(let i=0;i<w*h;i++){
    const idx=i*3,x=Math.max(rgb[idx],rgb[idx+1],rgb[idx+2])/255,t=x*x;
-   values[i]=1+(planar?2.75:1.65)*t*t*t*t*t
+   values[i]=1+(planar?1.15:.88)*t*t*t*t*t
   }
  }
  const spec=cache.specular;
@@ -273,7 +327,7 @@ function disks(rgb,w,h,mask,radius,planar=false,side=null,sign=-1,level=1,cache=
   }
  }
  const r=Math.max(1,Math.round(radius)),offset=new Int32Array(2*r+1);
- const iris=planar&&r>=3?aperture(w,h,r,cache):null;
+ // A circular stop across the frame, including the corners.
  for(let dy=-r;dy<=r;dy++)offset[dy+r]=Math.floor(Math.sqrt((r+.42)**2-dy*dy));
  for(let y=0;y<h;y++){
   let start=first[y],end=last[y];
@@ -287,12 +341,10 @@ function disks(rgb,w,h,mask,radius,planar=false,side=null,sign=-1,level=1,cache=
   const top=Math.max(-r,-y),bottom=Math.min(r,h-1-y);
   for(let x=start,i=y*w+x;x<=end;x++,i++){
   if(!cover&&side&&(side[i]>0||mask[i]<=0||Math.abs(mask[i]-level)>.265))continue;
-  const base=iris?iris.indexes[i]*(4*r+2)+2*r:0;
   let red=0,g=0,b=0,den=0,area=0,alpha=0;
   for(let j=top;j<=bottom;j++){
-   const k=(j+y)*stride,d=offset[j+r],idx=base+2*j;
-   const left=iris?iris.table[idx]:-d,right=iris?iris.table[idx+1]:d;
-   const lo=k+5*Math.max(0,x+left),hi=k+5*Math.min(w,x+right+1);
+   const k=(j+y)*stride,d=offset[j+r];
+   const lo=k+5*Math.max(0,x-d),hi=k+5*Math.min(w,x+d+1);
    if(hi<=lo)continue;
    if(cover){area+=hi-lo;alpha+=p[hi+4]-p[lo+4]}
    red+=p[hi]-p[lo];g+=p[hi+1]-p[lo+1];b+=p[hi+2]-p[lo+2];den+=p[hi+3]-p[lo+3];
@@ -306,16 +358,24 @@ function disks(rgb,w,h,mask,radius,planar=false,side=null,sign=-1,level=1,cache=
  return out;
 }
 function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,planar=false},cache={}){
- if(cache.source!==source){cache.source=source;cache.rgb=cache.map=cache.iris=cache.specular=cache.prefix=cache.layer=null}
+ if(cache.source!==source){cache.source=source;cache.rgb=cache.map=cache.specular=cache.prefix=cache.layer=null}
  if(cache.field!==field){cache.field=field;cache.map=cache.layer=null}
  const scale=Math.min(1,800/Math.max(W,H)),w=Math.round(W*scale),h=Math.round(H*scale);
  if(!cache.rgb){
+ const peaks=new Int32Array(w*h);
  const rgb=cache.rgb=new Float32Array(w*h*3),counts=new Uint16Array(w*h);
  for(let y=0,i=0;y<H;y++)for(let x=0;x<W;x++,i+=4){
   const k=Math.floor(y*h/H)*w+Math.floor(x*w/W);
-  counts[k]++;rgb[3*k]+=source[i];rgb[3*k+1]+=source[i+1];rgb[3*k+2]+=source[i+2];
+  const r=source[i],g=source[i+1],b=source[i+2];
+  counts[k]++;rgb[3*k]+=r;rgb[3*k+1]+=g;rgb[3*k+2]+=b;
+  const mx=Math.max(r,g,b);
+  if(mx>199){
+   const bright=.84*mx+.16*(.25*r+.65*g+.10*b);
+   if(bright>199&&(bright>>1)>(peaks[k]>>>24))peaks[k]=r|(g<<8)|(b<<16)|((bright>>1)<<24)
+  }
  }
  for(let i=0;i<rgb.length;i++)rgb[i]/=counts[Math.floor(i/3)];
+ cache.lights=findLights(peaks,rgb,w,h);
  }
  const rgb=cache.rgb;
  const key=JSON.stringify([focus,size,strokes,power,planar]);
@@ -325,6 +385,9 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
  // circle of confusion to the entrance pupil of a virtual 50 mm lens.
  const pupilMM=50/F_NUMBER;
  const rad=Math.min(w,h)*(.000896*pupilMM)*power/100;
+ // Retain the shallow F1.4 plane. Lower the slope in the transition
+ // region, keeping distant lights large and the depth order monotone.
+ for(let i=0;i<mask.length;i++)mask[i]*=.79+.21*mask[i];
  const layer=new Float32Array(w*h*4);
  if(power){
   // Defocus varies continuously on either side of the focal distance.
@@ -342,10 +405,10 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
     for(let i=0;i<w*h;i++){
      const same=(side[i]>0)===(sign>0),m=mask[i],k=4*i;
      if(same&&m>=lo&&m<=hi){
-      const f=smooth((m-lo)/(hi-lo));
+      const t=(m-lo)/(hi-lo),f=.72*t+.28*smooth(t);
       for(let c=0;c<3;c++)layer[k+c]=prev[i*3+c]+(next[i*3+c]-prev[i*3+c])*f;
       if(coverage)coverage[i]=(prev.cover?prev.cover[i]:1)*(1-f)+next.cover[i]*f;
-      layer[k+3]=smooth(m/(field&&size<=2?.135:.19))*Math.min(1,power/20)
+      layer[k+3]=smooth(m/(field&&size<=2?.18:.22))*smooth(rad*m/1.65)*Math.min(1,power/20)
      }
      if(spill&&next.cover[i]>.003&&(!same||m<hi)){
       // Spread defocused foreground across both sides of an occluding edge.
@@ -394,6 +457,7 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
    }
   }
  }
+ if(power&&rad>1.25)renderLights(cache.lights,layer,mask,side,w,h,rad,planar);
  // Interpolate premultiplied RGB so transparent pixels cannot leave a dark outline.
  for(let k=0;k<layer.length;k+=4){
   const alpha=layer[k+3];layer[k]*=alpha;layer[k+1]*=alpha;layer[k+2]*=alpha
@@ -483,4 +547,4 @@ if(typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope){
   }catch(error){self.postMessage({error:String(error)})}
  }
 }
-if(typeof module!=='undefined')module.exports={develop,disks,maskFor,normalizeDepth,aperture,registerDepth};
+if(typeof module!=='undefined')module.exports={develop,disks,maskFor,normalizeDepth,findLights,renderLights,registerDepth};

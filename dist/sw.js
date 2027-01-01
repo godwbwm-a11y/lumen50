@@ -1,4 +1,4 @@
-const cacheName='lumen50-camera-v7';
+const cacheName='lumen50-camera-v8';
 const assets=['./','./index.html','./app.js','./depth.js','./optics.js','./style.css','./sample.jpg','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(cacheName).then(c=>c.addAll(assets)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil((async()=>{for(const k of await caches.keys())if(k.startsWith('lumen50-')&&k!==cacheName)await caches.delete(k);await self.clients.claim()})()));
