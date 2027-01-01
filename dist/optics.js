@@ -190,7 +190,7 @@ function disks(rgb,w,h,mask,radius,planar=false,side=null,sign=-1,level=1){
   const v=alpha*(1+(planar?2.75:1.65)*Math.pow(hi,10));
   for(let c=0;c<3;c++)p[k+5+c]=p[k+c]+rgb[idx+c]*rgb[idx+c]*v;
   p[k+8]=p[k+3]+v;
-  p[k+9]=p[k+4]+(belongs?smooth((mask[i]-level*.44)/.18):0);
+  p[k+9]=p[k+4]+(belongs?smooth((mask[i]-level*.52)/.16)*smooth((level+.31-mask[i])/.22):0);
  }
  const r=Math.max(1,Math.round(radius)),offset=new Int32Array(2*r+1);
  const iris=planar&&r>=3?aperture(w,h,r):null;
@@ -232,6 +232,7 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
    let max=0;
    for(let i=0;i<w*h;i++)if((side[i]>0)===(sign>0))max=Math.max(max,mask[i]);
    let prev=rgb;
+   const spill=sign===1?new Float32Array(w*h*4):null;
    for(let j=1;j<levels.length&&levels[j-1]<max;j++){
     const lo=levels[j-1],hi=levels[j],next=disks(rgb,w,h,mask,rad*hi,planar,side,sign,hi);
     for(let i=0;i<w*h;i++){
@@ -240,15 +241,25 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
       const f=smooth((m-lo)/(hi-lo));
       for(let c=0;c<3;c++)layer[k+c]=prev[i*3+c]+(next[i*3+c]-prev[i*3+c])*f;
       layer[k+3]=smooth(m/.19)*Math.min(1,power/20)
-     }else if(sign===1&&!same&&next.cover[i]>.012){
-      // A near blurred contour partially obscures objects behind it.
-      const opacity=Math.min(.48,next.cover[i])*.49*power/100;
-      const old=layer[k+3]*(1-opacity);
-      for(let c=0;c<3;c++)layer[k+c]=(layer[k+c]*old+next[i*3+c]*opacity)/(old+opacity);
-      layer[k+3]=old+opacity
+     }
+     if(spill&&next.cover[i]>.003&&(!same||m<hi)){
+      // Spread defocused foreground across both sides of an occluding edge.
+      // The sign at a single pixel is unreliable on whiskers and thin objects.
+      const opacity=next.cover[i]*(same?smooth((hi-m)/.20):1)*Math.min(1,rad/5);
+      if(opacity>spill[k+3]){
+       for(let c=0;c<3;c++)spill[k+c]=next[i*3+c];
+       spill[k+3]=opacity
+      }
      }
     }
     prev=next
+   }
+   if(spill)for(let i=0;i<w*h;i++){
+    const k=i*4,opacity=smooth(spill[k+3]/.53);
+    if(opacity<=0)continue;
+    const old=layer[k+3]*(1-opacity);
+    for(let c=0;c<3;c++)layer[k+c]=(layer[k+c]*old+spill[k+c]*opacity)/(old+opacity);
+    layer[k+3]=old+opacity
    }
   }
  }
