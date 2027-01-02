@@ -153,3 +153,16 @@ h1{font-size:17px}
 #poster.demo{object-position:center}
 #resolution{font-variant-numeric:tabular-nums}
 @container (max-height:260px){#captureBar{bottom:5px}#standby{top:5px;left:5px}}
+
+header{container-type:inline-size}
+h1,#compareBtn{white-space:nowrap}
+@container (max-width:370px){
+ header h1{font-size:16px;letter-spacing:.08em}
+ header button{width:41px;min-width:39px}
+ #compareBtn{font-size:13px;gap:4px;padding:0 3px}
+ #mapBtn{padding:0 2px}
+}
+@container (max-width:296px){
+ header h1{font-size:14px}
+ #compareBtn svg{display:none}
+}

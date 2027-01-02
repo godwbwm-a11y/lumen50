@@ -227,7 +227,26 @@ function layout(){
  frame.style.setProperty('--ratio',edit?source.width/source.height:mode==='live'&&matchMedia('(orientation:landscape) and (max-height:570px)').matches?4/3:.75);
  show('brushTools',false);irisPanel(false);pickTool('point')
 }
-window.addEventListener('resize',()=>{if(mode==='live')layout()});
+// Downsample once to the physical display grid to prevent shimmer in fine
+// textures. Keep the full-size canvas intact for JPEG export.
+let comparing=false;
+function reviewPhoto(){
+ if(mode!=='edit'||!source)return;
+ const screen=$('review'),picture=comparing?source:result;
+ const dpr=window.devicePixelRatio||1;
+ const scale=Math.min(1,frame.clientWidth*dpr/picture.width,frame.clientHeight*dpr/picture.height);
+ if(!comparing&&(!scale||scale>.82)){
+  show('review',false);show('result',true);return
+ }
+ const w=Math.max(1,Math.round(picture.width*scale)),h=Math.max(1,Math.round(picture.height*scale));
+ if(screen.width!==w||screen.height!==h){screen.width=w;screen.height=h}
+ const g=screen.getContext('2d',{willReadFrequently:true});
+ if(!g)return;
+ g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';
+ g.drawImage(picture,0,0,w,h);
+ show('review',true);show('result',false)
+}
+window.addEventListener('resize',()=>{if(mode==='live')layout();else reviewPhoto()});
 function stop(){
  stopFinder?.();stopFinder=null;
  torchOn=false;$('torch').disabled=true;$('torch').setAttribute('aria-pressed','false');$('lamp').textContent='조명';
@@ -464,13 +483,13 @@ async function capture(){
  finally{show('count',false);waiting=false;if(mode!=='edit'){$('message').textContent='';$('shutter').disabled=false}}
 }
 function edit(c,p){
- clearAI();if(source&&source!==c){if(source.parentNode===frame)source.remove();source.width=1}
+ clearAI();if(source&&source!==c){source.width=1}
  stop();worker?.terminate();worker=null;sentField=null;rendering=false;source=c;mode='edit';strokes=[];saved=false;clearTimeout(notice);show('toast',false);
  result.width=c.width;result.height=c.height;
  const previewScale=Math.min(1,1280/Math.max(c.width,c.height));
  paint.width=Math.round(c.width*previewScale);paint.height=Math.round(c.height*previewScale);
  $('resolution').textContent=captureType+' · '+c.width+' × '+c.height;
- result.getContext('2d').drawImage(c,0,0);layout();setFocus(p);fullField=liteField=field=null;applyAI(true)
+ result.getContext('2d').drawImage(c,0,0);layout();comparing=false;reviewPhoto();setFocus(p);fullField=liteField=field=null;applyAI(true)
 }
 let sentField,rendering=false;
 function render(initial=false){
@@ -485,8 +504,8 @@ function render(initial=false){
  function finish(data){
   if(job!==id)return;
   rendering=false;show('busy',false);$('shutter').disabled=false;
-  if(!data){worker?.terminate();worker=null;toast('현상에 실패해 원본을 표시합니다');result.getContext('2d').drawImage(source,0,0);$('message').textContent='원본 저장';return}
-  result.getContext('2d').putImageData(new ImageData(data,W,H),0,0);
+  if(!data){worker?.terminate();worker=null;toast('현상에 실패해 원본을 표시합니다');result.getContext('2d').drawImage(source,0,0);reviewPhoto();$('message').textContent='원본 저장';return}
+  result.getContext('2d').putImageData(new ImageData(data,W,H),0,0);reviewPhoto();
   $('message').textContent='JPEG 저장';
   if(initial){const low=captureType==='영상 프레임'||captureType.startsWith('사진')&&W*H<2500000;toast(low?'해상도가 낮으면 다음 촬영 때 ‘기본 카메라’를 사용해 보세요':'사진을 누르면 그 거리에 초점을 맞춥니다',low?4800:2600)}
  }
@@ -541,12 +560,12 @@ frame.onpointerdown=e=>{
 frame.onpointermove=e=>{if(stroke&&e.isPrimary)mark(position(e))};
 frame.onpointerup=frame.onpointercancel=()=>{if(stroke){strokes.push(stroke);stroke=null;paint.width=paint.width;render()}};
 $('compareBtn').onpointerdown=e=>{
- e.currentTarget.setPointerCapture(e.pointerId);source.id='originalView';frame.insertBefore(source,paint);show('toast',false)
+ e.currentTarget.setPointerCapture(e.pointerId);comparing=true;reviewPhoto();show('toast',false)
 };
-$('compareBtn').onlostpointercapture=()=>{if(source?.parentNode===frame)source.remove()};
+$('compareBtn').onlostpointercapture=()=>{comparing=false;reviewPhoto()};
 function exitEdit(){
- clearAI();sentField=fullField=liteField=field=null;job++;worker?.terminate();worker=null;if(source){if(source.parentNode===frame)source.remove();source.width=1}source=null;mode='standby';show('busy',false);show('toast',false);$('shutter').disabled=false;
- result.width=paint.width=1;
+ clearAI();sentField=fullField=liteField=field=null;job++;worker?.terminate();worker=null;if(source){source.width=1}source=null;mode='standby';show('busy',false);show('toast',false);$('shutter').disabled=false;
+ comparing=false;show('review',false);$('review').width=result.width=paint.width=1;
  layout();setFocus({x:.5,y:.5});start()
 }
 function openGallery(){
