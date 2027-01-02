@@ -362,7 +362,7 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
  const wide=1.4/fNumber;
  if(cache.source!==source){cache.source=source;cache.rgb=cache.map=cache.specular=cache.prefix=cache.layer=null}
  if(cache.field!==field){cache.field=field;cache.map=cache.layer=null}
- const scale=Math.min(1,800/Math.max(W,H)),w=Math.round(W*scale),h=Math.round(H*scale);
+ const scale=Math.min(1,(W*H>12500000?960:1080)/Math.max(W,H)),w=Math.round(W*scale),h=Math.round(H*scale);
  if(!cache.rgb){
  const peaks=new Int32Array(w*h);
  const rgb=cache.rgb=new Float32Array(w*h*3),counts=new Uint16Array(w*h);
@@ -414,7 +414,10 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
       const t=(m-lo)/(hi-lo),f=.72*t+.28*smooth(t);
       for(let c=0;c<3;c++)layer[k+c]=prev[i*3+c]+(next[i*3+c]-prev[i*3+c])*f;
       if(coverage)coverage[i]=(prev.cover?prev.cover[i]:1)*(1-f)+next.cover[i]*f;
-      layer[k+3]=smooth(m/(field&&size<=2?.18:.22))*smooth(rad*m/1.65)*Math.min(1,power/20)
+      // Keep original sensor detail through the weak-defocus transition.
+      // Do not mix a resized copy into the focal plane.
+      const fade=field&&size<=2?smooth((m-.045)/.205):smooth((m-.045)/.245);
+      layer[k+3]=fade*smooth(rad*m/1.95)*Math.min(1,power/20)
      }
      if(spill&&next.cover[i]>.003&&(!same||m<hi)){
       // Spread defocused foreground across both sides of an occluding edge.
@@ -526,9 +529,14 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
    }
    let detail=0;
    if(m<.85&&x>0&&x+1<W&&y>0&&y+1<H){
-    const p=i+1;
-    const contrast=source[p]-(source[p-4]+source[p+4]+source[p-4*W]+source[p+4*W])*.25;
-    detail=(lux?.56:.44)*Math.max(-17,Math.min(17,contrast))*smooth((Math.abs(contrast)-1)/5);
+    // Luminance-only, with a noise gate and a hard limit on edge halos.
+    const line=4*W;
+    let contrast=0;
+    for(let c=0;c<3;c++){
+     const p=i+c;
+     contrast+=(c===1?.625:c===0?.25:.125)*(source[p]-.25*(source[p-4]+source[p+4]+source[p-line]+source[p+line]))
+    }
+    detail=(lux?.66:.56)*Math.max(-14,Math.min(14,contrast))*smooth((Math.abs(contrast)-2)/6);
    }
    const d=(x/W-.5)**2+(y/H-.5)**2,light=gain*(1-(lux?.88:planar?.46:.64)*(.15+.85*wide*wide)*d*d);
    const factor=light*2048/255,sharp=1-m;

@@ -20,7 +20,7 @@ function liveEstimator(){
     v*=.79+.21*v-(lux?.14*(1.4/aperture)*(1-v)**2:0);
     if(previous&&last===key&&Math.abs(v-previous[i])<.17)v=.52*v+.48*previous[i];
     mask[i]=v;
-    alpha[i*4+3]=255*Math.min(1,v*1.65);
+    alpha[i*4+3]=255*smooth((v-.085)/.55);
     alpha[i*4]=255*Math.min(1,Math.max(0,(v-.22)/.67))
    }
    last=key;previous=mask;
@@ -63,7 +63,8 @@ function startFinder(input,target,read,onFail){
    const {zoom,ratio,focus,size,power,aperture,filter,lux}=read();
    const vw=input.videoWidth||input.naturalWidth,vh=input.videoHeight||input.naturalHeight;
    if(!vw||!vh||!ratio)return;
-   const w=Math.round(640*Math.min(1,ratio)),h=Math.round(640/Math.max(1,ratio));
+   const edge=Math.min(960,Math.max(240,Math.round(Math.max(vw,vh)/zoom)));
+   const w=Math.round(edge*Math.min(1,ratio)),h=Math.round(edge/Math.max(1,ratio));
    const sw=Math.min(vw,vh*ratio)/zoom,sh=sw/ratio;
    if(target.width!==w||target.height!==h){
     for(const c of [target,base.canvas,layer.canvas]){c.width=w;c.height=h}
@@ -75,10 +76,12 @@ function startFinder(input,target,read,onFail){
     busy=true;last=now;
     task.postMessage({pixels,w:Math.round(w/5),h:Math.round(h/5),focus,size,aperture,lux},[pixels.buffer])
    }
-   if(!ready||mask.canvas.width!==Math.round(w/5))return;
+   if(!ready||mask.canvas.width!==Math.round(w/5)||mask.canvas.height!==Math.round(h/5))return;
    base.drawImage(input,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,w,h);
-   target.style.filter=filter;
-   ctx.drawImage(base.canvas,0,0);
+   if(target.style.filter!==filter)target.style.filter=filter;
+   // Leave the focal plane fully transparent. Only the defocused portions
+   // sit over the native video, which continues at the camera frame rate.
+   ctx.clearRect(0,0,w,h);
    const radius=Math.min(w,h)*.032*power/100*1.4/aperture;
    function compose(m,sigma){
     if(sigma<.24)return;

@@ -13,7 +13,7 @@ let mode='standby',film=0,timer=0,ev=0,focus={x:.48,y:.31},strokes=[],tool='poin
 let lens="p",aperture=1.4,liveEnabled=true,stopFinder=null,galleryPending=false,importing=false;
 let planar=true,aiMode='full',liteField,fullField,fullTask,field=null,fullBusy=false;
 let fullTimer=0,fullID=0,showMap=false;
-const opticPrefs={p:{film:3,grain:14,power:75},s:{film:0,grain:35,power:75},l:{film:3,grain:10,power:75}};
+const opticPrefs={p:{film:3,grain:5,power:75},s:{film:0,grain:18,power:75},l:{film:3,grain:5,power:75}};
 function lensUI(){
  $('lens').textContent=lens.toUpperCase()+' 50';
  $('lens').setAttribute('aria-label',({p:'클리어 P',s:'클래식',l:'포트레이트 L 즈미룩스'})[lens]+' 모드, 렌즈 변경');
@@ -139,10 +139,10 @@ for(const option of ['lite','full','off'])$('ai_'+option).onclick=()=>{
 };
 function resetProfile(){
  clearAI(true);aiMode='full';planar=true;lens='p';aperture=1.4;liveEnabled=true;irisPanel(false);
- Object.assign(opticPrefs.l,{film:3,grain:10,power:75});
- Object.assign(opticPrefs.p,{film:3,grain:14,power:75});
- Object.assign(opticPrefs.s,{film:0,grain:35,power:75});
- $('size').value=2;$('power').value=75;$('grain').value=14;$('light').value=0;
+ Object.assign(opticPrefs.l,{film:3,grain:5,power:75});
+ Object.assign(opticPrefs.p,{film:3,grain:5,power:75});
+ Object.assign(opticPrefs.s,{film:0,grain:18,power:75});
+ $('size').value=2;$('power').value=75;$('grain').value=5;$('light').value=0;
  lensUI();choose(3);applyAI()
 }
 
@@ -195,6 +195,7 @@ function adjust(){
  const nPreview=planar?'brightness(1.085) contrast(.97) saturate(.93)':'contrast(.98) saturate(.88)';
  const filter='brightness('+Math.pow(2,ev*.5)+') '+['sepia(.09) saturate(1.04)','contrast(1.06) saturate(1.1)','grayscale(1) contrast(1.12)','brightness(1.085) saturate(1.06)',nPreview][film];
  video.style.filter=filter+(lens==='l'?' contrast(1.09) brightness(.94) saturate(1.03)':'');
+ if(window.location?.hash==='#live-check')$('poster').style.filter=video.style.filter;
  if(mode==='edit'){dirty=true;saved=false}
 }
 for(const id of ['power','grain','size','light']){
@@ -212,8 +213,11 @@ function setFocus(p,animate=false){
 }
 function layout(){
  const edit=mode==='edit',standby=mode==='standby';
- for(const id of ['start','standby','poster'])show(id,standby);
- show('resolution',edit);show('video',mode==='live');show('result',edit);show('paint',edit);
+ const demo=mode==='live'&&!track&&window.location?.hash==='#live-check';
+ for(const id of ['start','standby'])show(id,standby);
+ show('poster',standby||demo);
+ show('captureBar',!edit&&!demo);show('framing',mode==='live'&&!!track);
+ show('resolution',edit);show('video',mode==='live'&&!demo);show('result',edit);show('paint',edit);
  for(const id of ['liveTools','torch','marks'])show(id,!edit);show('focus',mode==='live');
  for(const id of ['editTools','back','saveIcon'])show(id,edit);
  show('thirds',!edit&&$('gridBtn').getAttribute('aria-pressed')==='true');
@@ -236,13 +240,70 @@ function fail(msg){
  modal('trouble','카메라를 열 수 없어요')
 }
 const fixedZoom=50/24;
+let framingChoice='auto',wideView=false,switching=false;
+try{framingChoice=localStorage.getItem('lumen-framing')||'auto'}catch{}
+function updateFraming(){
+ $('wide').setAttribute('aria-pressed',String(wideView));
+ $('fifty').setAttribute('aria-pressed',String(!wideView));
+ video.style.transform='scale('+digitalZoom+')'
+}
+async function setFraming(t,choice){
+ const range=t.getCapabilities?.().zoom;
+ const avail=range&&range.max>=1&&range.min<=fixedZoom;
+ const goal=choice==='wide'||choice==='auto'&&(!avail||range.max<1.95)?1:fixedZoom;
+ if(avail){
+  const z=Math.max(range.min,Math.min(range.max,goal));
+  const zoom=range.step?range.min+Math.floor((z-range.min)/range.step+.00001)*range.step:z;
+  if(zoom>=.9999)await applyCamera(t,{zoom})
+ }
+ if(track!==t)return;
+ const current=t.getSettings?.().zoom;
+ if(!current&&avail&&goal>1){
+  // A silent zoom would otherwise be followed by a second crop.
+  await applyCamera(t,{zoom:1});
+  if(track!==t)return
+ }
+ if(choice==='auto'&&(!current||current<1.95)){
+  if(current>1.05&&avail)await applyCamera(t,{zoom:1});
+  if(track!==t)return;
+  if(!(t.getSettings?.().zoom>1.05)){wideView=true;digitalZoom=1;updateFraming();return true}
+ }
+ if(goal===1&&current>1.05){
+  wideView=false;digitalZoom=Math.max(1,fixedZoom/current);updateFraming();return false
+ }
+ wideView=goal===1;
+ digitalZoom=wideView?1:Math.max(1,fixedZoom/(current>0?current:1));
+ updateFraming();return true
+}
+async function changeView(choice){
+ if(mode!=='live'||!track||waiting||switching)return;
+ switching=true;const t=track;
+ stopFinder?.();stopFinder=null;
+ try{
+  const ok=await setFraming(t,choice);
+  if(t!==track)return;
+  if(ok){
+   framingChoice=choice;try{localStorage.setItem('lumen-framing',choice)}catch{}
+   setFocus({x:.5,y:.5});toast(wideView?'1× · 앱 확대 없음':digitalZoom>1.1?'50mm · 중앙 자르기 적용':'50mm · 카메라 줌 적용')
+  }else toast('이 카메라에서 1×로 바꾸지 못했어요')
+ }finally{switching=false;if(track===t)runFinder()}
+}
+$('wide').onclick=()=>changeView('wide');
+$('fifty').onclick=()=>changeView('fifty');
 let digitalZoom=fixedZoom,torchOn=false,cameraPrefs={},pending=Promise.resolve(),points=null;
 function applyCamera(t,delta){
  const task=async()=>{
   if(t!==track||!t||t.readyState==='ended')return false;
   const next={...cameraPrefs,...delta};
   try{
-   await t.applyConstraints({advanced:[next]});
+   // Preserve the high-resolution request when changing zoom or AF.
+   const active=t.getConstraints?.()||{};
+   try{await t.applyConstraints({...active,advanced:[next]})}
+   catch(err){
+    // Some tracks only accept zoom/focus separately from resolution.
+    if(t!==track||!Object.keys(active).length)throw err;
+    await t.applyConstraints({advanced:[next]})
+   }
    if(t!==track)return false;
    cameraPrefs=next;return true
   }catch{return false}
@@ -251,17 +312,10 @@ function applyCamera(t,delta){
  return pending
 }
 async function configureCamera(t){
- const cap=t.getCapabilities?.()||{},range=cap.zoom;
- cameraPrefs={};digitalZoom=fixedZoom;
- if(range&&range.min<=fixedZoom&&range.max>=1){
-  const hi=Math.min(range.max,fixedZoom);
-  const zoom=range.step?range.min+Math.floor((hi-range.min)/range.step+1e-5)*range.step:hi;
-  if(zoom>=1)await applyCamera(t,{zoom})
- }
+ const cap=t.getCapabilities?.()||{};
+ cameraPrefs={};
+ await setFraming(t,framingChoice);
  if(t!==track)return;
- const reported=t.getSettings?.().zoom;
- if(reported>0)digitalZoom=Math.max(1,fixedZoom/reported);
- video.style.transform='scale('+digitalZoom+')';
  if(cap.focusMode?.includes('continuous'))await applyCamera(t,{focusMode:'continuous'});
  if(t!==track)return;
  $('torch').disabled=!cap.torch;
@@ -289,12 +343,12 @@ function focusCamera(p){
 }
 async function requestCamera(){
  if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia)throw Object.assign(Error(),{name:'SecurityError'});
- const base={facingMode:{exact:'environment'}};
+ const base={facingMode:{exact:'environment'},resizeMode:{ideal:'none'}};
  try{
-  return await navigator.mediaDevices.getUserMedia({audio:false,video:{...base,width:{ideal:3840},height:{ideal:2880},aspectRatio:{ideal:4/3}}})
+  return await navigator.mediaDevices.getUserMedia({audio:false,video:{...base,width:{ideal:4096},height:{ideal:3072},aspectRatio:{ideal:4/3}}})
  }catch(e){
   if(e.name!=='OverconstrainedError'&&e.name!=='NotFoundError')throw e;
-  const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1440}}});
+  const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:4096},height:{ideal:3072}}});
   if(s.getVideoTracks()[0]?.getSettings?.().facingMode==='user'){
    s.getTracks().forEach(t=>t.stop());throw Object.assign(Error(),{name:'NotFoundError'})
   }
@@ -307,7 +361,7 @@ async function start(){
  waiting=true;$('start').disabled=true;toast('후면 카메라 연결 중…',15000);
  try{
   stop();stream=await requestCamera();
-  if(document.hidden||importing||mode==='edit'){stop();return}
+  if(document.hidden||importing||picking||mode==='edit'){stop();return}
   track=stream.getVideoTracks()[0];video.srcObject=stream;
   const target=track;await video.play();
   if(!track||target!==track)return;
@@ -333,7 +387,8 @@ $('start').onclick=$('retry').onclick=start;
 // Keep a bounded memory footprint on mobile for sensors above 16 MP.
 function photoGeometry(width,height,zoom,ratio,rotate=false){
  const w=rotate?height:width,h=rotate?width:height;
- const sw=Math.min(w,h*ratio)/zoom,sh=sw/ratio;
+ // Whole-pixel, centred crops avoid interpolating every fine edge.
+ const sw=Math.max(1,Math.round(Math.min(w,h*ratio)/zoom)),sh=Math.max(1,Math.round(Math.min(h,w/ratio)/zoom));
  const scale=Math.min(1,Math.sqrt(16000000/(sw*sh)));
  return {sw,sh,W:Math.max(1,Math.round(sw*scale)),H:Math.max(1,Math.round(sh*scale))}
 }
@@ -345,8 +400,8 @@ function crop(image,width,height,zoom,ratio,rotate=false){
  if(rotate){
   const ccw=globalThis.screen?.orientation?.angle===180||height>width;
   g.translate(W/2,H/2);g.rotate(ccw?-Math.PI/2:Math.PI/2);
-  g.drawImage(image,(width-sh)/2,(height-sw)/2,sh,sw,-H/2,-W/2,H,W)
- }else g.drawImage(image,(width-sw)/2,(height-sh)/2,sw,sh,0,0,W,H);
+  g.drawImage(image,Math.floor((width-sh)/2),Math.floor((height-sw)/2),sh,sw,-H/2,-W/2,H,W)
+ }else g.drawImage(image,Math.floor((width-sw)/2),Math.floor((height-sh)/2),sw,sh,0,0,W,H);
  return c
 }
 async function deadline(p,ms){
@@ -374,7 +429,7 @@ async function stillBitmap(t){
 let picking=false;
 let captureType='사진';
 async function capture(){
- if(waiting||importing||mode!=='live'||!track)return;
+ if(waiting||switching||importing||mode!=='live'||!track)return;
  waiting=true;const t=track;
  try{
   for(let n=timer;n>0;n--){
@@ -391,7 +446,7 @@ async function capture(){
   let backup=crop(video,vw,vh,zoom,ratio);
   frame.animate([{opacity:.2},{opacity:1}],{duration:230});
   $('message').textContent='촬영 중';$('shutter').disabled=true;
-  captureType='미리보기 대체';
+  captureType='영상 프레임';
   let bmp;
   if(window.ImageCapture){
    try{
@@ -400,7 +455,7 @@ async function capture(){
     const {W,H}=photoGeometry(bmp.width,bmp.height,zoom,ratio,rotate);
     if(W*H>=backup.width*backup.height*.985){
      const high=crop(bmp,bmp.width,bmp.height,zoom,ratio,rotate);
-     backup.width=1;backup=high;captureType='사진'
+     backup.width=1;backup=high;captureType=wideView?'사진 1×':'사진 50mm'
     }
    }catch{}finally{bmp?.close?.()}
   }
@@ -409,7 +464,7 @@ async function capture(){
  finally{show('count',false);waiting=false;if(mode!=='edit'){$('message').textContent='';$('shutter').disabled=false}}
 }
 function edit(c,p){
- clearAI();if(source&&source!==c)source.width=1;
+ clearAI();if(source&&source!==c){if(source.parentNode===frame)source.remove();source.width=1}
  stop();worker?.terminate();worker=null;sentField=null;rendering=false;source=c;mode='edit';strokes=[];saved=false;clearTimeout(notice);show('toast',false);
  result.width=c.width;result.height=c.height;
  const previewScale=Math.min(1,1280/Math.max(c.width,c.height));
@@ -433,7 +488,7 @@ function render(initial=false){
   if(!data){worker?.terminate();worker=null;toast('현상에 실패해 원본을 표시합니다');result.getContext('2d').drawImage(source,0,0);$('message').textContent='원본 저장';return}
   result.getContext('2d').putImageData(new ImageData(data,W,H),0,0);
   $('message').textContent='JPEG 저장';
-  if(initial)toast(captureType==='미리보기 대체'?'고해상도 사진을 받지 못해 미리보기를 사용했어요':'사진을 누르면 그 거리에 초점을 맞춥니다',2600)
+  if(initial){const low=captureType==='영상 프레임'||captureType.startsWith('사진')&&W*H<2500000;toast(low?'해상도가 낮으면 다음 촬영 때 ‘기본 카메라’를 사용해 보세요':'사진을 누르면 그 거리에 초점을 맞춥니다',low?4800:2600)}
  }
  function local(){
   if(job!==id)return;
@@ -486,11 +541,11 @@ frame.onpointerdown=e=>{
 frame.onpointermove=e=>{if(stroke&&e.isPrimary)mark(position(e))};
 frame.onpointerup=frame.onpointercancel=()=>{if(stroke){strokes.push(stroke);stroke=null;paint.width=paint.width;render()}};
 $('compareBtn').onpointerdown=e=>{
- e.currentTarget.setPointerCapture(e.pointerId);paint.getContext('2d').drawImage(source,0,0,paint.width,paint.height);show('toast',false)
+ e.currentTarget.setPointerCapture(e.pointerId);source.id='originalView';frame.insertBefore(source,paint);show('toast',false)
 };
-$('compareBtn').onlostpointercapture=()=>{paint.width=paint.width};
+$('compareBtn').onlostpointercapture=()=>{if(source?.parentNode===frame)source.remove()};
 function exitEdit(){
- clearAI();sentField=fullField=liteField=field=null;job++;worker?.terminate();worker=null;if(source)source.width=1;source=null;mode='standby';show('busy',false);show('toast',false);$('shutter').disabled=false;
+ clearAI();sentField=fullField=liteField=field=null;job++;worker?.terminate();worker=null;if(source){if(source.parentNode===frame)source.remove();source.width=1}source=null;mode='standby';show('busy',false);show('toast',false);$('shutter').disabled=false;
  result.width=paint.width=1;
  layout();setFocus({x:.5,y:.5});start()
 }
@@ -509,8 +564,16 @@ $('gallery').onclick=()=>leaveEditor(true);
 $('galleryAlt').onclick=()=>{sheet.close();openGallery()};
 $('back').onclick=()=>leaveEditor(false);
 $('stay').onclick=()=>sheet.close();$('leave').onclick=()=>{sheet.close();if(galleryPending)openGallery();else exitEdit()};
-$('photoInput').oncancel=()=>{picking=false;if(paused&&!document.hidden&&mode==='standby'){paused=false;start()}};
-$('photoInput').onchange=async e=>{
+function openSystem(){
+ if(picking||importing||mode==='edit'||switching||waiting&&mode==='live')return;
+ if(sheet.open)sheet.close();
+ picking=true;
+ if(mode==='live'){paused=true;stop();mode='standby';layout()}
+ const el=$('systemInput');el.value='';el.click()
+}
+$('systemShot').onclick=$('systemAlt').onclick=openSystem;
+$('systemInput').oncancel=$('photoInput').oncancel=()=>{picking=false;if(paused&&!document.hidden&&mode==='standby'){paused=false;start()}};
+$('systemInput').onchange=$('photoInput').onchange=async e=>{
  picking=false;
  const file=e.target.files?.[0];if(!file||importing)return;
  importing=true;paused=false;let bmp;
@@ -524,7 +587,7 @@ $('photoInput').onchange=async e=>{
   const g=c.getContext('2d',{willReadFrequently:true});g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);
   g.imageSmoothingQuality='high';g.drawImage(bmp,0,0,c.width,c.height);
   if(sheet.open)sheet.close();
-  captureType='갤러리';edit(c,{x:.5,y:.5})
+  captureType=e.target===$('systemInput')?'기본 카메라':'갤러리';edit(c,{x:.5,y:.5})
  }catch{toast('열 수 없는 사진입니다. JPEG 또는 PNG를 선택해 주세요.',3400)}
  finally{bmp?.close();e.target.value='';importing=false}
 };
@@ -543,7 +606,7 @@ function save(){
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=('LUMEN50_'+lens.toUpperCase()+Math.round(aperture*10)+'_')+Date.now()+'.jpg';
   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
   saved=true;toast('JPEG 다운로드 요청 · '+result.width+' × '+result.height,2600)
- },'image/jpeg',.985)
+ },'image/jpeg',1)
 }
 $('shutter').onclick=()=>mode==='edit'?save():mode==='standby'?start():capture();
 document.addEventListener('visibilitychange',()=>{
@@ -570,7 +633,7 @@ if(['#depth-check','#n-digital'].includes(window.location?.hash)){
  }).catch(()=>toast('테스트를 열지 못했습니다'))
 }else if(window.location?.hash==='#live-check'){
  $('poster').decode().then(()=>{
-  mode='live';layout();setFocus({x:.5,y:.32});runFinder();$('shutter').disabled=true;
+  $('poster').classList.add('demo');mode='live';layout();setFocus({x:.5,y:.32});runFinder();$('shutter').disabled=true;
   $('standby').textContent='AI 예시 · 실시간 미리보기';show('standby',true)
  })
 }else if(window.location?.hash!=='#start'&&window.isSecureContext && navigator.mediaDevices?.getUserMedia && !document.hidden)start();

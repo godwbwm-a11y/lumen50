@@ -140,3 +140,16 @@ h1{font-size:17px}
  #compareBtn{font-size:12px;padding:0 3px;gap:3px}#mapBtn{padding:0 2px}
  #lens,#ev,#fstop{font-size:13px}#ai{font-size:12px}
 }
+
+#captureBar{position:absolute;bottom:17px;left:0;right:0;display:flex;align-items:center;justify-content:center;gap:10px;pointer-events:none}
+#framing,#systemShot{display:flex;align-items:center;padding:3px;border-radius:24px;background:#101215c9;border:1px solid #ffffff45;backdrop-filter:blur(10px);pointer-events:auto}
+#captureBar button{min-height:36px;color:white;font:bold 13px Arial,sans-serif;border-radius:20px;padding:0 11px;white-space:nowrap}
+#captureBar #systemShot{min-height:44px;font-weight:500}
+#systemShot svg{width:18px;height:18px}
+#framing [aria-pressed=true]{background:#f5dcc0;color:#211c17}
+#start{bottom:50%;transform:translate(-50%,50%)}
+#start svg{flex-shrink:0}
+#captureBar:not([hidden])~#toast{bottom:70px}
+#poster.demo{object-position:center}
+#resolution{font-variant-numeric:tabular-nums}
+@container (max-height:260px){#captureBar{bottom:5px}#standby{top:5px;left:5px}}
