@@ -106,6 +106,7 @@ h1{font-size:17px}
 .choices p{font-size:14px;color:#c0c2c5}
 #depthMap{object-fit:fill}
 #filmName{white-space:nowrap}
+#filmBtn[data-stock="4"] #filmName{font:600 11px Arial,sans-serif;letter-spacing:-.02em}
 @media(max-width:360px){#lens{font-size:13px}#data{padding:0 4%}#ev{font-size:13px}#mapBtn{padding:0 2px}#compareBtn{padding:0 3px}h1{font-size:18px}}
 
 #poster{filter:brightness(.68);object-position:50% 36%}

@@ -5,7 +5,8 @@ const stocks=[
  ['컬러 400','400','#efb129','#b73914','따뜻한 색감과 부드러운 하이라이트'],
  ['데이라이트 100','100','#7ac0a0','#154942','맑은 푸른빛과 또렷한 대비'],
  ['모노 400','400','#d8d7d1','#363738','흑백 필름의 깊은 명암'],
- ['클리어 100','100','#a6d5ed','#205994','투명한 흰색과 맑은 피부색']
+ ['클리어 100','100','#a6d5ed','#205994','투명한 흰색과 맑은 피부색'],
+ ['N DIGITAL 100','100','#c9cbca','#535f70','옅은 회색빛과 부드러운 살구색 피부톤']
 ];
 let track,stream,source,worker,installEvent,notice,stroke,paused=false,waiting=false,job=0;
 let mode='standby',film=0,timer=0,ev=0,focus={x:.48,y:.31},strokes=[],tool='point',saved=false,dirty=false;
@@ -143,6 +144,7 @@ function choose(f){
  film=f;const stock=stocks[f],btn=$('filmBtn');
  btn.style.setProperty('--film',stock[2]);btn.style.setProperty('--band',stock[3]);
  btn.querySelector('b').textContent=stock[1];$('filmName').textContent=stock[0];
+ btn.setAttribute('data-stock',String(f));
  [...$('films').children].forEach((v,i)=>v.setAttribute('aria-pressed',i===f));
  adjust()
 }
@@ -161,7 +163,8 @@ function adjust(){
  $('exposure').style.setProperty('--pos',((ev+2)*25)+'%');
  $('powerValue').textContent=$('power').value+'%';$('grainValue').textContent=$('grain').value+'%';
  $('sizeValue').textContent=['','매우 좁게','좁게','중간','넓게','매우 넓게'][+$('size').value];
- const filter='brightness('+Math.pow(2,ev*.5)+') '+['sepia(.09) saturate(1.04)','contrast(1.06) saturate(1.1)','grayscale(1) contrast(1.12)','brightness(1.085) saturate(1.06)'][film];
+ const nPreview=planar?'brightness(1.085) contrast(.97) saturate(.93)':'contrast(.98) saturate(.88)';
+ const filter='brightness('+Math.pow(2,ev*.5)+') '+['sepia(.09) saturate(1.04)','contrast(1.06) saturate(1.1)','grayscale(1) contrast(1.12)','brightness(1.085) saturate(1.06)',nPreview][film];
  video.style.filter=filter;
  if(mode==='edit'){dirty=true;saved=false}
 }
@@ -485,10 +488,12 @@ $('install').onclick=async()=>{
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
 layout();
 // Reproducible optics check uses only the built-in poster; never requests a camera.
-if(window.location?.hash==='#depth-check'){
+if(['#depth-check','#n-digital'].includes(window.location?.hash)){
+ const sampleN=window.location.hash==='#n-digital';
+ if(sampleN)choose(4);
  const poster=$('poster');
  poster.decode().then(()=>{
-  captureType='심도 테스트';
+  captureType=sampleN?'필름 테스트':'심도 테스트';
   edit(crop(poster,poster.naturalWidth,poster.naturalHeight,1,.75),{x:.50,y:.32})
  }).catch(()=>toast('테스트를 열지 못했습니다'))
 }else if(window.isSecureContext && navigator.mediaDevices?.getUserMedia && !document.hidden)start();

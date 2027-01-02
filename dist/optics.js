@@ -530,6 +530,18 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
    if(film===0){r=r*.96+l*.04+6*s;g=g*.95+l*.05+1;b=b*.93+l*.07+5-15*s}
    if(film===1){r=r*1.05-6;g=g*1.03+1;b=b*1.04+5-8*s}
    if(film===2){r=g=b=(l-122)*1.13+122}
+   if(film===4){
+    // N DIGITAL 100. Preserve luminance detail and gently mute the midtones.
+    // Restrict the rose tint to warm hues, keeping neutral whites clean.
+    const y=.27*r+.62*g+.11*b,t=sat(y/255),mid=4*t*(1-t);
+    const warm=smooth((r-g-3)/24)*smooth((g-b+5)/24)*(1-smooth((r-b-92)/75));
+    const cool=smooth((b-r-5)/45);
+    const chroma=.92-.04*mid+.038*warm*mid;
+    const tone=y+4.2*(1-t)**3+1.6*mid;
+    r=tone+(r-y)*chroma+mid*(1.65*warm-.85*cool);
+    g=tone+(g-y)*chroma+mid*(.42*cool-.65*warm);
+    b=tone+(b-y)*chroma+mid*(.85+1.55*warm+.6*cool);
+   }
    const noise=(rand()+rand()+rand()-1.5)*grain*.21*(.55+1.8*s*(1-s));
    out[i]=r+noise;out[i+1]=g+noise;out[i+2]=b+noise;out[i+3]=255;
   }
