@@ -60,9 +60,10 @@ const LiteDepth=(()=>{
 // The optional larger model uses an isolated Web Worker and local WASM inference.
 function fullWorker(){
  let loaded;
- const root='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
- const url='https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx';
+
  async function model(mirror){
+  if(!mirror)throw Error('model unavailable');
+  const url=mirror;
   let cache,resp,cached=false;
   try{cache=await caches.open('lumen-depth-anything-v2-q8');resp=await cache.match(url);cached=!!resp}catch{}
   if(!resp&&mirror){
@@ -71,7 +72,8 @@ function fullWorker(){
     if(response.ok&&Number(response.headers.get('Content-Length')||27000000)>25000000)resp=response
    }catch{}
   }
-  const bytes=await (resp||await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer'})).arrayBuffer();
+  if(!resp)throw Error('local model unavailable');
+  const bytes=await resp.arrayBuffer();
   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
   if(hash!=='fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d'){
    await cache?.delete(url);throw Error('download')
@@ -80,6 +82,7 @@ function fullWorker(){
   return bytes
  }
  async function load(mirror,serial){
+  const root=new URL('../runtime/',mirror).href;
   const [ort,buffer]=await Promise.all([import(root+'ort.wasm.min.mjs'),model(mirror)]);
   ort.env.wasm.wasmPaths=root;ort.env.wasm.numThreads=!serial&&self.crossOriginIsolated?Math.max(1,Math.min(3,Math.floor((navigator.hardwareConcurrency||2)/2))):1;ort.env.wasm.proxy=false;
   const session=await ort.InferenceSession.create(new Uint8Array(buffer),{executionProviders:['wasm'],graphOptimizationLevel:'all'});

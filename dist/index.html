@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#121314">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>LUMEN 50 · Planar 2.4</title>
+<title>LUMEN 50 · 50mm · 3.0</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" href="./icon-192.png">
 <link rel="apple-touch-icon" href="./icon-192.png">
@@ -25,6 +25,8 @@
 <main id="app">
 <header>
 <h1>LUMEN <b>50</b></h1>
+<button id="gallery" aria-label="갤러리 사진 열기" title="갤러리"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m4 18 5-4 3 2 4-5 5 5"/></svg></button>
+<input id="photoInput" type="file" accept="image/*" hidden>
 <div class="row" id="liveTools">
 <button id="gridBtn" aria-label="격자선" aria-pressed="false"><svg><use href="#grid"/></svg></button>
 <button id="timerBtn" aria-label="타이머 끔"><svg><use href="#timer"/></svg><small></small></button>
@@ -36,14 +38,14 @@
 </header>
 <section id="finder">
 <div id="frame">
-<img id="poster" src="./sample.jpg" alt="카메라 대기 화면">
+<img id="poster" src="./sample.jpg" alt="AI로 만든 고양이 예시 사진">
 <video muted playsinline id="video" hidden></video>
-<canvas id="result" hidden></canvas>
+<canvas hidden id="preview"></canvas><canvas id="result" hidden></canvas>
 <canvas id="depthMap" hidden></canvas><canvas id="paint" hidden></canvas>
 <div id="thirds" hidden></div>
 <div id="marks"><i></i><i></i><i></i><i></i></div>
 <div id="focus"><i></i><i></i><i></i><i></i></div>
-<span id="standby">카메라 대기</span>
+<span id="standby">카메라 대기 · AI 예시 이미지</span>
 <button id="start"><svg><use href="#cam"/></svg>카메라 켜기</button>
 <span id="resolution" hidden></span>
 <div id="count" hidden></div>
@@ -52,8 +54,9 @@
 </div>
 </section>
 <section id="deck">
-<div id="data"><button id="lens">P 50 / 1.4</button><button id="ai">AI 정밀</button><span id="ev">EV 0.0</span></div>
+<div id="data"><button id="lens">P 50</button><button id="fstop" aria-expanded="false" aria-controls="apertures">F1.4</button><button id="ai">AI 정밀</button><span id="ev">EV 0.0</span></div>
 <span id="message" aria-live="polite"></span>
+<div id="apertures" role="group" aria-label="가상 조리개" hidden><button id="f14" aria-label="F1.4">1.4</button><button id="f17" aria-label="F1.7">1.7</button><button id="f20" aria-label="F2">2</button><button id="f24" aria-label="F2.4">2.4</button><button id="f28" aria-label="F2.8">2.8</button><button id="f40" aria-label="F4">4</button><button id="f80" aria-label="F8">8</button></div>
 <div id="exposure">
 <div id="ticks"></div><div id="needle"></div>
 <div id="numbers"><span>−2</span><span>−1</span><span>0</span><span>+1</span><span>+2</span></div>
@@ -69,6 +72,8 @@
 </section>
 <dialog id="sheet"><div class="heading"><h2 id="title">카메라 설정</h2><button aria-label="닫기" id="dismiss"><svg><use href="#close"/></svg></button></div>
 <section id="options">
+<label>실시간 심도 미리보기<button id="liveToggle" class="pill" aria-pressed="true">켜짐</button></label>
+<p>미리보기는 경량 AI를 사용합니다. 촬영 후에는 선택한 AI로 다시 현상합니다. F값이 커질수록 앞뒤가 선명해집니다.</p>
 <div id="editModes" hidden><label>초점 보정<button id="brush" class="pill">브러시 열기</button></label></div>
 <label>보케 강도<output id="powerValue">75%</output></label>
 <input type="range" id="power" min="0" max="100" value="75" aria-label="보케 강도">
@@ -77,15 +82,17 @@
 <label>필름 입자<output id="grainValue">14%</output></label>
 <input type="range" id="grain" min="0" max="100" value="14" aria-label="필름 입자">
 <p>눈처럼 작은 부분에만 초점을 맞추려면 ‘매우 좁게’, 얼굴 전체를 선명하게 남기려면 ‘중간’으로 맞춰 보세요. 보케 강도로 앞뒤 흐림의 크기를 바꿀 수 있어요.</p>
-<p>후면 기본 카메라를 기준으로 약 50mm 화각을 만듭니다. P와 S 모두 50mm F1.4의 심도를 모사합니다. AI 심도와 보케는 촬영 뒤 자동 적용됩니다. 초점과 조명 제어는 카메라 지원 범위에 따라 달라져요. 사진은 이 기기에서만 처리합니다.</p>
+<p>후면 기본 카메라를 기준으로 약 50mm 화각을 만듭니다. 가상 조리개 F1.4~F8은 심도에만 적용됩니다. 갤러리 사진은 원래 구도를 유지합니다. 초점과 조명 제어는 카메라 지원 범위에 따라 달라져요. 사진은 이 기기에서만 처리합니다.</p>
 <div class="actions"><button id="install">앱 설치</button><button id="reset">초기화</button></div>
 <p id="installHelp" hidden>Chrome 메뉴에서 ‘홈 화면에 추가’를 누르고 ‘설치’를 선택하세요.</p>
+<div class="actions"><button id="shareApp">앱 공유</button><a href="./about.html" target="_blank" rel="noopener">개인정보·라이선스</a></div>
 <button class="primary" id="done">완료</button>
 </section>
 <section id="profiles" class="choices" hidden>
-<button id="planar"><b>P</b><span>Planar T* &nbsp; 50mm ƒ/1.4<small>맑은 중간톤과 은은하게 번지는 원형 빛망울</small></span></button>
-<button id="classic"><b>S</b><span>Classic &nbsp; 50mm ƒ/1.4<small>따뜻한 필름색과 부드러운 원형 보케</small></span></button>
-<p>두 렌즈 모두 가상 조리개는 F1.4로 고정됩니다. 렌즈마다 필름, 입자와 보케 설정을 따로 기억합니다.</p>
+<button id="planar"><b>P</b><span>Clear P &nbsp; 50mm<small>맑은 중간톤과 은은하게 번지는 원형 빛망울</small></span></button>
+<button id="classic"><b>S</b><span>Classic &nbsp; 50mm<small>따뜻한 필름색과 부드러운 원형 보케</small></span></button>
+<button id="summilux"><b>L</b><span>Portrait L &nbsp; 50mm<small>즈미룩스 느낌 · 깊은 명암과 부드러운 배경</small></span></button>
+<p>P는 Planar, L은 Leica Summilux-M 50mm ASPH. 작례에서 영감을 받은 독립적인 모사입니다. 각 제조사와 제휴하거나 인증받은 제품이 아닙니다.</p>
 </section>
 <section id="depthOptions" class="choices" hidden>
 <button id="ai_lite"><span>경량 AI<small>내장 신경망으로 빠르게 분석 · 오프라인 가능</small></span></button>
@@ -94,11 +101,12 @@
 <p>촬영 후 선명하게 남길 곳을 누르세요. ‘깊이’에서 밝게 표시되는 부분이 가까운 곳입니다. 머리카락이나 유리처럼 경계가 복잡한 곳은 설정에서 브러시로 다듬을 수 있어요.</p>
 <p>경량 모델은 합성 장면으로 학습했습니다. 정밀 모드는 인터넷에서 실행 파일과 모델을 받고 기기에서 사진을 처리합니다. 실행에 실패하면 경량으로 전환합니다.</p></section>
 <section id="films" hidden></section>
-<section id="trouble" hidden><p id="reason"></p><button class="primary" id="retry">카메라 다시 연결</button></section>
+<section id="trouble" hidden><p id="reason"></p><button class="primary alt" id="galleryAlt">갤러리 사진 열기</button><button class="primary" id="retry">카메라 다시 연결</button></section>
 <section id="discard" hidden><p>아직 저장하지 않은 결과가 사라집니다.</p><button class="primary" id="leave">저장 없이 돌아가기</button><button class="primary alt" id="stay">계속 편집</button></section>
 </dialog>
 </main>
 <script src="./optics.js"></script>
 <script src="./depth.js"></script>
+<script src="./live.js"></script>
 <script src="./app.js"></script>
 </body></html>

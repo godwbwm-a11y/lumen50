@@ -10,24 +10,52 @@ const stocks=[
 ];
 let track,stream,source,worker,installEvent,notice,stroke,paused=false,waiting=false,job=0;
 let mode='standby',film=0,timer=0,ev=0,focus={x:.48,y:.31},strokes=[],tool='point',saved=false,dirty=false;
+let lens="p",aperture=1.4,liveEnabled=true,stopFinder=null,galleryPending=false,importing=false;
 let planar=true,aiMode='full',liteField,fullField,fullTask,field=null,fullBusy=false;
 let fullTimer=0,fullID=0,showMap=false;
-const opticPrefs={p:{film:3,grain:14,power:75},s:{film:0,grain:35,power:75}};
+const opticPrefs={p:{film:3,grain:14,power:75},s:{film:0,grain:35,power:75},l:{film:3,grain:10,power:75}};
 function lensUI(){
- $('lens').textContent=planar?'P 50 / 1.4':'S 50 / 1.4';
- $('lens').setAttribute('aria-label',planar?'플라나 모드, 렌즈 변경':'클래식 모드, 렌즈 변경');
- $('lens').setAttribute('data-profile',planar?'P':'S');
- $('planar').setAttribute('aria-pressed',String(planar));$('classic').setAttribute('aria-pressed',String(!planar));
+ $('lens').textContent=lens.toUpperCase()+' 50';
+ $('lens').setAttribute('aria-label',({p:'클리어 P',s:'클래식',l:'포트레이트 L 즈미룩스'})[lens]+' 모드, 렌즈 변경');
+ $('lens').setAttribute('data-profile',lens.toUpperCase());
+ for(const [id,value] of [['planar','p'],['classic','s'],['summilux','l']])$(id).setAttribute('aria-pressed',String(lens===value));
+ $('fstop').textContent='F'+aperture;
+ $('fstop').setAttribute('aria-label','조리개 F'+aperture);
+ for(const n of stops50)$('f'+Math.round(n*10)).setAttribute('aria-pressed',String(aperture===n));
+ $('liveToggle').setAttribute('aria-pressed',String(liveEnabled));$('liveToggle').textContent=liveEnabled?'켜짐':'꺼짐'
 }
 function switchLens(value){
- const old=opticPrefs[planar?'p':'s'];
+ const old=opticPrefs[lens];
  old.film=film;old.grain=+$('grain').value;old.power=+$('power').value;
- planar=value;
- const pref=opticPrefs[value?'p':'s'];$('grain').value=pref.grain;$('power').value=pref.power;
+ lens=value;planar=value==='p';
+ const pref=opticPrefs[value];$('grain').value=pref.grain;$('power').value=pref.power;
  lensUI();choose(pref.film);sheet.close()
 }
 $('lens').onclick=()=>modal('profiles','렌즈 선택');
-$('planar').onclick=()=>switchLens(true);$('classic').onclick=()=>switchLens(false);
+$('planar').onclick=()=>switchLens('p');$('classic').onclick=()=>switchLens('s');$('summilux').onclick=()=>switchLens('l');
+function irisPanel(open){
+ show('apertures',open);$('fstop').setAttribute('aria-expanded',String(open));
+ show('exposure',!open&&$('brushTools').hidden)
+}
+$('fstop').onclick=()=>{
+ if(!$('brushTools').hidden){show('brushTools',false);pickTool('point')}
+ irisPanel($('apertures').hidden)
+};
+for(const n of stops50)$('f'+Math.round(n*10)).onclick=()=>{
+ aperture=n;lensUI();irisPanel(false);
+ if(mode==='edit'){showMap=false;updateDepthUI();render()}
+};
+function runFinder(){
+ stopFinder?.();stopFinder=null;
+ if(mode!=='live'||!liveEnabled||aiMode==='off')return;
+ const demo=window.location?.hash==='#live-check'&&!track;
+ if(typeof startFinder!=='function'||typeof Worker==='undefined')return;
+ stopFinder=startFinder(demo?$('poster'):video,$('preview'),()=>({
+  zoom:demo?1:digitalZoom,ratio:frame.clientWidth/frame.clientHeight,focus,size:+$('size').value,
+  power:+$('power').value,aperture,filter:video.style.filter,lux:lens==='l'
+ }),()=>toast('실시간 심도 미지원 · 촬영 후 보케가 적용됩니다',3200))
+}
+$('liveToggle').onclick=()=>{liveEnabled=!liveEnabled;lensUI();runFinder()};
 function updateDepthUI(){
  $('ai').textContent=fullBusy?'분석 중…':aiMode==='lite'?'AI 경량':aiMode==='full'?'AI 정밀':'AI 끔';
  $('ai').setAttribute('aria-label','심도 설정 · '+$('ai').textContent);
@@ -64,7 +92,7 @@ function clearAI(release=false){
 }
 function applyAI(initial=false){
  clearAI();
- if(mode!=='edit'){updateDepthUI();return}
+ if(mode!=='edit'){updateDepthUI();runFinder();return}
  if(aiMode==='lite'){
   try{liteField??=normalizeDepth(LiteDepth.estimate(downsample(64,64)));field=liteField}
   catch{aiMode='off';field=null;toast('심도를 구할 수 없어 기본 보케를 적용합니다',3400);initial=false}
@@ -110,14 +138,15 @@ for(const option of ['lite','full','off'])$('ai_'+option).onclick=()=>{
  aiMode=option;sheet.close();show('toast',false);applyAI()
 };
 function resetProfile(){
- clearAI(true);aiMode='full';planar=true;
+ clearAI(true);aiMode='full';planar=true;lens='p';aperture=1.4;liveEnabled=true;irisPanel(false);
+ Object.assign(opticPrefs.l,{film:3,grain:10,power:75});
  Object.assign(opticPrefs.p,{film:3,grain:14,power:75});
  Object.assign(opticPrefs.s,{film:0,grain:35,power:75});
  $('size').value=2;$('power').value=75;$('grain').value=14;$('light').value=0;
  lensUI();choose(3);applyAI()
 }
 
-const settings=()=>({field,planar,film,ev,focus,strokes,power:+$('power').value,size:+$('size').value,grain:+$('grain').value});
+const settings=()=>({field,planar,lux:lens==="l",aperture,film,ev,focus,strokes,power:+$('power').value,size:+$('size').value,grain:+$('grain').value});
 function show(id,on){$(id).toggleAttribute('hidden',!on)}
 function toast(msg,time=1850){clearTimeout(notice);$('toast').textContent=msg;show('toast',true);notice=setTimeout(()=>show('toast',false),time)}
 function modal(id,title){
@@ -165,7 +194,7 @@ function adjust(){
  $('sizeValue').textContent=['','매우 좁게','좁게','중간','넓게','매우 넓게'][+$('size').value];
  const nPreview=planar?'brightness(1.085) contrast(.97) saturate(.93)':'contrast(.98) saturate(.88)';
  const filter='brightness('+Math.pow(2,ev*.5)+') '+['sepia(.09) saturate(1.04)','contrast(1.06) saturate(1.1)','grayscale(1) contrast(1.12)','brightness(1.085) saturate(1.06)',nPreview][film];
- video.style.filter=filter;
+ video.style.filter=filter+(lens==='l'?' contrast(1.09) brightness(.94) saturate(1.03)':'');
  if(mode==='edit'){dirty=true;saved=false}
 }
 for(const id of ['power','grain','size','light']){
@@ -192,10 +221,11 @@ function layout(){
  $('message').textContent=edit?'JPEG 저장':'';
  lensUI();updateDepthUI();
  frame.style.setProperty('--ratio',edit?source.width/source.height:mode==='live'&&matchMedia('(orientation:landscape) and (max-height:570px)').matches?4/3:.75);
- show('brushTools',false);show('exposure',true);pickTool('point')
+ show('brushTools',false);irisPanel(false);pickTool('point')
 }
 window.addEventListener('resize',()=>{if(mode==='live')layout()});
 function stop(){
+ stopFinder?.();stopFinder=null;
  torchOn=false;$('torch').disabled=true;$('torch').setAttribute('aria-pressed','false');$('lamp').textContent='조명';
  cameraPrefs={};
  const old=stream;track=null;stream=null;video.srcObject=null;
@@ -272,20 +302,21 @@ async function requestCamera(){
  }
 }
 async function start(){
- if(waiting||mode==='edit'||document.hidden)return;
+ if(waiting||importing||picking||mode==='edit'||document.hidden)return;
  if(sheet.open)sheet.close();
  waiting=true;$('start').disabled=true;toast('후면 카메라 연결 중…',15000);
  try{
   stop();stream=await requestCamera();
-  if(document.hidden||mode==='edit'){stop();return}
+  if(document.hidden||importing||mode==='edit'){stop();return}
   track=stream.getVideoTracks()[0];video.srcObject=stream;
   const target=track;await video.play();
   if(!track||target!==track)return;
   await configureCamera(target);
   if(!track||target!==track)return;
   target.onended=()=>{if(mode==='live'&&track===target){stop();mode='standby';layout();toast('카메라 연결이 종료됐어요')}};
-  mode='live';layout();setFocus({x:.5,y:.5});toast('피사체를 누른 뒤 셔터를 누르세요')
+  mode='live';layout();setFocus({x:.5,y:.5});runFinder();toast('피사체를 누른 뒤 셔터를 누르세요')
  }catch(e){
+  if(importing||mode==='edit')return;
   show('toast',false);
   const reason={
    SecurityError:'카메라를 사용하려면 HTTPS로 배포된 주소를 Chrome에서 열어 주세요. 파일 미리보기에서는 카메라가 제한됩니다.',
@@ -340,9 +371,10 @@ async function stillBitmap(t){
  }
  return createImageBitmap(blob,{imageOrientation:'from-image'})
 }
+let picking=false;
 let captureType='사진';
 async function capture(){
- if(waiting||mode!=='live'||!track)return;
+ if(waiting||importing||mode!=='live'||!track)return;
  waiting=true;const t=track;
  try{
   for(let n=timer;n>0;n--){
@@ -377,6 +409,7 @@ async function capture(){
  finally{show('count',false);waiting=false;if(mode!=='edit'){$('message').textContent='';$('shutter').disabled=false}}
 }
 function edit(c,p){
+ clearAI();if(source&&source!==c)source.width=1;
  stop();worker?.terminate();worker=null;sentField=null;rendering=false;source=c;mode='edit';strokes=[];saved=false;clearTimeout(notice);show('toast',false);
  result.width=c.width;result.height=c.height;
  const previewScale=Math.min(1,1280/Math.max(c.width,c.height));
@@ -425,7 +458,7 @@ function pickTool(id){
  $('brush').textContent=$('brushTools').hidden?'브러시 열기':'브러시 닫기'
 }
 $('brush').onclick=()=>{
- const opening=$('brushTools').hidden;show('brushTools',opening);show('exposure',!opening);
+ irisPanel(false);const opening=$('brushTools').hidden;show('brushTools',opening);show('exposure',!opening);
  pickTool(opening?'keep':'point');sheet.close();
  if(opening)toast('사진 위에 손가락으로 칠하세요')
 };
@@ -441,7 +474,7 @@ function mark(p){
  g.beginPath();g.moveTo(prev.x*w,prev.y*h);g.lineTo(p.x*w+.01,p.y*h);g.stroke();stroke.pts.push(p)
 }
 frame.onpointerdown=e=>{
- if(mode==='standby'||e.target.closest('button')||!e.isPrimary||waiting)return;
+ if(mode==='standby'||importing||e.target.closest('button')||!e.isPrimary||waiting)return;
  const p=position(e);
  if(mode==='edit'&&tool!=='point'){
   frame.setPointerCapture(e.pointerId);stroke={keep:tool==='keep',pts:[]};mark(p);return
@@ -461,14 +494,53 @@ function exitEdit(){
  result.width=paint.width=1;
  layout();setFocus({x:.5,y:.5});start()
 }
-$('back').onclick=()=>{if(saved)exitEdit();else modal('discard','촬영 화면으로 돌아갈까요?')};
-$('stay').onclick=()=>sheet.close();$('leave').onclick=()=>{sheet.close();exitEdit()};
+function openGallery(){
+ if(importing||waiting&&mode==='live')return;
+ const el=$('photoInput');picking=true;el.value='';el.click()
+}
+function leaveEditor(gallery){
+ galleryPending=gallery;
+ if(mode==='edit'&&!saved){
+  $('leave').textContent=gallery?'저장 없이 사진 선택':'저장 없이 돌아가기';
+  modal('discard',gallery?'다른 사진을 선택할까요?':'촬영 화면으로 돌아갈까요?')
+ }else if(gallery)openGallery();else exitEdit()
+}
+$('gallery').onclick=()=>leaveEditor(true);
+$('galleryAlt').onclick=()=>{sheet.close();openGallery()};
+$('back').onclick=()=>leaveEditor(false);
+$('stay').onclick=()=>sheet.close();$('leave').onclick=()=>{sheet.close();if(galleryPending)openGallery();else exitEdit()};
+$('photoInput').oncancel=()=>{picking=false;if(paused&&!document.hidden&&mode==='standby'){paused=false;start()}};
+$('photoInput').onchange=async e=>{
+ picking=false;
+ const file=e.target.files?.[0];if(!file||importing)return;
+ importing=true;paused=false;let bmp;
+ try{
+  if(file.type==='image/svg+xml'||file.size>100*1024*1024)throw Error('unsupported');
+  bmp=await createImageBitmap(file,{imageOrientation:'from-image'});
+  const {width:w,height:h}=bmp;
+  if(!w||!h||Math.max(w/h,h/w)>12)throw Error('shape');
+  const scale=Math.min(1,Math.sqrt(16000000/(w*h)),8192/Math.max(w,h));
+  const c=document.createElement('canvas');c.width=Math.round(w*scale);c.height=Math.round(h*scale);
+  const g=c.getContext('2d',{willReadFrequently:true});g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);
+  g.imageSmoothingQuality='high';g.drawImage(bmp,0,0,c.width,c.height);
+  if(sheet.open)sheet.close();
+  captureType='갤러리';edit(c,{x:.5,y:.5})
+ }catch{toast('열 수 없는 사진입니다. JPEG 또는 PNG를 선택해 주세요.',3400)}
+ finally{bmp?.close();e.target.value='';importing=false}
+};
+$('shareApp').onclick=async()=>{
+ const url=new URL('./#start',window.location.href).href;
+ try{
+  if(navigator.share)return await navigator.share({title:'LUMEN 50',url});
+  await navigator.clipboard.writeText(url);sheet.close();toast('앱 주소를 복사했어요')
+ }catch(e){if(e.name!=='AbortError')window.prompt('공유할 앱 주소',url)}
+};
 function save(){
  if(showMap){showMap=false;updateDepthUI()}
  const revision=job;
  result.toBlob(blob=>{
   if(!blob||revision!==job)return toast('사진을 다시 저장해 주세요');
-  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=(planar?'LUMEN50_P14_':'LUMEN50_S14_')+Date.now()+'.jpg';
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=('LUMEN50_'+lens.toUpperCase()+Math.round(aperture*10)+'_')+Date.now()+'.jpg';
   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
   saved=true;toast('JPEG 다운로드 요청 · '+result.width+' × '+result.height,2600)
  },'image/jpeg',.985)
@@ -476,10 +548,10 @@ function save(){
 $('shutter').onclick=()=>mode==='edit'?save():mode==='standby'?start():capture();
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden&&mode==='live'){paused=true;stop();mode='standby';layout()}
- else if(!document.hidden&&paused){paused=false;if(mode==='standby'&&!waiting)start()}
+ else if(!document.hidden&&!picking&&paused){paused=false;if(mode==='standby'&&!waiting)start()}
 });
 window.addEventListener('pagehide',()=>{if(mode==='live'){paused=true;mode='standby';layout()}stop()});
-window.addEventListener('pageshow',e=>{if(e.persisted&&mode==='standby'&&!document.hidden){paused=false;start()}});
+window.addEventListener('pageshow',e=>{if(e.persisted&&paused&&!picking&&mode==='standby'&&!document.hidden){paused=false;start()}});
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvent=e});
 $('install').onclick=async()=>{
  if(installEvent){await installEvent.prompt();installEvent=null}
@@ -493,7 +565,12 @@ if(['#depth-check','#n-digital'].includes(window.location?.hash)){
  if(sampleN)choose(4);
  const poster=$('poster');
  poster.decode().then(()=>{
-  captureType=sampleN?'필름 테스트':'심도 테스트';
+  captureType=sampleN?'AI 예시 · 필름 테스트':'AI 예시 · 심도 테스트';
   edit(crop(poster,poster.naturalWidth,poster.naturalHeight,1,.75),{x:.50,y:.32})
  }).catch(()=>toast('테스트를 열지 못했습니다'))
-}else if(window.isSecureContext && navigator.mediaDevices?.getUserMedia && !document.hidden)start();
+}else if(window.location?.hash==='#live-check'){
+ $('poster').decode().then(()=>{
+  mode='live';layout();setFocus({x:.5,y:.32});runFinder();$('shutter').disabled=true;
+  $('standby').textContent='AI 예시 · 실시간 미리보기';show('standby',true)
+ })
+}else if(window.location?.hash!=='#start'&&window.isSecureContext && navigator.mediaDevices?.getUserMedia && !document.hidden)start();

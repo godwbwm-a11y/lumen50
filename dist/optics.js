@@ -68,8 +68,8 @@ function registerDepth(rgb,w,h,field){
  }
  return map
 }
-const F_NUMBER=1.4;
-function depthMask(rgb,w,h,focus,size,field,a,side,cache){
+const stops50=[1.4,1.7,2,2.4,2.8,4,8];
+function depthMask(rgb,w,h,focus,size,field,a,side,cache,fNumber){
  const {w:W,h:H,data:m}=field,small=field.type==='lite';
  const ix=Math.min(W-1,Math.floor(focus.x*W)),iy=Math.min(H-1,Math.floor(focus.y*H));
  const z=[],r=small||size<=2?1:3;
@@ -77,7 +77,7 @@ function depthMask(rgb,w,h,focus,size,field,a,side,cache){
   for(let x=Math.max(0,ix-r);x<=Math.min(W-1,ix+r);x++)z.push(m[y*W+x]);
  const center=z.sort((u,v)=>u-v)[z.length>>1];
  // Width in normalized inverse depth. Keep the old middle and wide settings.
- const tol=[0,.012,.029,.105,.15,.215][size];
+ const tol=[0,.012,.029,.105,.15,.215][size]+.024*(fNumber/1.4-1);
  const narrow=size<=2;
  const ramp=small?.08:[0,.032,.044,.092,.092,.092][size];
  const map=cache.map??=registerDepth(rgb,w,h,field);
@@ -230,12 +230,12 @@ function renderLights(lights,layer,mask,side,w,h,rad,planar){
  }
 }
 
-function maskFor(rgb,w,h,focus,size,strokes,field,side=new Int8Array(w*h),cache={}){
+function maskFor(rgb,w,h,focus,size,strokes,field,side=new Int8Array(w*h),cache={},fNumber=1.4){
  const a=new Float32Array(w*h);
- if(field)depthMask(rgb,w,h,focus,size,field,a,side,cache);
+ if(field)depthMask(rgb,w,h,focus,size,field,a,side,cache,fNumber);
  else{
  const n=w*h,fg=new Float32Array(n),bg=new Float32Array(n),prior=new Float32Array(n);
- const radius=Math.min(w,h)*[0,.17,.245,.335,.44,.58][size];
+ const radius=Math.min(w,h)*[0,.17,.245,.335,.44,.58][size]*Math.sqrt(fNumber/1.4);
  const fx=focus.x*w,fy=focus.y*h;
  for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++){
   const dx=(x-fx)/radius,dy=(y-fy)/(radius*(y>fy?1.48:1.05)),d=Math.hypot(dx,dy);
@@ -357,7 +357,9 @@ function disks(rgb,w,h,mask,radius,planar=false,side=null,sign=-1,level=1,cache=
  if(cover)out.cover=cover;
  return out;
 }
-function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,planar=false},cache={}){
+function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,planar=false,lux=false,aperture=1.4},cache={}){
+ const fNumber=stops50.includes(aperture)?aperture:1.4;
+ const wide=1.4/fNumber;
  if(cache.source!==source){cache.source=source;cache.rgb=cache.map=cache.specular=cache.prefix=cache.layer=null}
  if(cache.field!==field){cache.field=field;cache.map=cache.layer=null}
  const scale=Math.min(1,800/Math.max(W,H)),w=Math.round(W*scale),h=Math.round(H*scale);
@@ -378,16 +380,20 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
  cache.lights=findLights(peaks,rgb,w,h);
  }
  const rgb=cache.rgb;
- const key=JSON.stringify([focus,size,strokes,power,planar]);
+ const key=JSON.stringify([focus,size,strokes,power,planar,lux,fNumber]);
  if(!cache.layer||cache.key!==key){
- const side=new Int8Array(w*h),mask=maskFor(rgb,w,h,focus,size,strokes,field,side,cache);
+ const side=new Int8Array(w*h),mask=maskFor(rgb,w,h,focus,size,strokes,field,side,cache,fNumber);
  // Relative disparity is not metric distance. Calibrate the maximum
  // circle of confusion to the entrance pupil of a virtual 50 mm lens.
- const pupilMM=50/F_NUMBER;
+ const pupilMM=50/fNumber;
  const rad=Math.min(w,h)*(.000896*pupilMM)*power/100;
  // Retain the shallow F1.4 plane. Lower the slope in the transition
  // region, keeping distant lights large and the depth order monotone.
- for(let i=0;i<mask.length;i++)mask[i]*=.79+.21*mask[i];
+ for(let i=0;i<mask.length;i++){
+  const m=mask[i];
+  // A soft transition immediately behind the subject, reaching the full disc at infinity.
+  mask[i]=m*(.79+.21*m-(lux?.14*wide*(1-m)*(1-m):0))
+ }
  const layer=new Float32Array(w*h*4);
  if(power){
   // Defocus varies continuously on either side of the focal distance.
@@ -401,7 +407,7 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
    const spill=sign===1?new Float32Array(w*h*4):null;
    const coverage=spill?new Float32Array(w*h):null;
    for(let j=1;j<levels.length&&levels[j-1]<max;j++){
-    const lo=levels[j-1],hi=levels[j],next=disks(rgb,w,h,mask,rad*hi,planar,side,sign,hi,cache);
+    const lo=levels[j-1],hi=levels[j],next=disks(rgb,w,h,mask,rad*hi,planar||lux,side,sign,hi,cache);
     for(let i=0;i<w*h;i++){
      const same=(side[i]>0)===(sign>0),m=mask[i],k=4*i;
      if(same&&m>=lo&&m<=hi){
@@ -468,6 +474,13 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
  const out=new Uint8ClampedArray(source.length),gain=2**(ev*.5),lut=new Float32Array(4096);
  for(let i=0;i<lut.length;i++){
   let v=i/2048;
+  if(lux){
+   // Dense midtone contrast, tapered shoulders and restrained highlights.
+   let t=v+.075*v*(1-v);
+   t=t<.765?t:.765+.235*(1-Math.exp(-4.255*(t-.765)));
+   lut[i]=3.5+250*t+23*t*(1-t)*(2*t-1);
+   continue
+  }
   if(planar){
    // Gentle high-key midtones and a shoulder to retain highlight separation.
    let t=v+.22*v*(1-v);
@@ -515,9 +528,9 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
    if(m<.85&&x>0&&x+1<W&&y>0&&y+1<H){
     const p=i+1;
     const contrast=source[p]-(source[p-4]+source[p+4]+source[p-4*W]+source[p+4*W])*.25;
-    detail=.44*Math.max(-17,Math.min(17,contrast))*smooth((Math.abs(contrast)-1)/5);
+    detail=(lux?.56:.44)*Math.max(-17,Math.min(17,contrast))*smooth((Math.abs(contrast)-1)/5);
    }
-   const d=(x/W-.5)**2+(y/H-.5)**2,light=gain*(1-(planar?.46:.64)*d*d);
+   const d=(x/W-.5)**2+(y/H-.5)**2,light=gain*(1-(lux?.88:planar?.46:.64)*(.15+.85*wide*wide)*d*d);
    const factor=light*2048/255,sharp=1-m;
    let r=lut[Math.max(0,Math.min(4095,Math.round(((source[i]+detail)*sharp+rr)*factor)))],
        g=lut[Math.max(0,Math.min(4095,Math.round(((source[i+1]+detail)*sharp+gg)*factor)))],
@@ -526,6 +539,10 @@ function develop({source,W,H,focus,size,strokes,film,power,ev,grain,field=null,p
    if(planar){
     const chroma=1.055-.055*smooth((s-.7)/.3);
     r=l+(r-l)*chroma+1.8*s;g=l+(g-l)*chroma+.7;b=l+(b-l)*chroma+1.6*(1-s);
+   }
+   if(lux){
+    const warmth=4*s*(1-s),chroma=1.045-.045*smooth((s-.72)/.27);
+    r=l+(r-l)*chroma+2.2*warmth;g=l+(g-l)*chroma+.32*warmth;b=l+(b-l)*chroma-1.15*warmth+1.6*(1-s)**2
    }
    if(film===0){r=r*.96+l*.04+6*s;g=g*.95+l*.05+1;b=b*.93+l*.07+5-15*s}
    if(film===1){r=r*1.05-6;g=g*1.03+1;b=b*1.04+5-8*s}
